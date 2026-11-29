@@ -405,3 +405,182 @@ class HarnessLoopTests(unittest.TestCase):
         self.assertEqual(self.finish(run_id, dispatch)["status"], "completed")
         launches = [e["node_id"] for e in self.bridge.events(run_id) if e["type"] == "dispatch.started"]
         self.assertEqual(launches, ["scan", "fix", "check", "fix", "check", "accept"])
+
+    @unittest.skipUnless(shutil.which("sandbox-exec"), "requires macOS sandbox runner")
+    @unittest.skipIf(os.environ.get("CYBERTRON_SANDBOX") == "1",
+                     "nested sandbox-exec is unsupported")
+    def test_inline_test_waits_for_pending_sibling_code_writer_and_runs_once(self):
+        self.python_project()
+        (self.project / "lib").mkdir()
+        pricing = self.project / "src" / "pricing.py"
+        formatter = self.project / "lib" / "formatters.py"
+        pricing.write_text("def apply_discount(price, rate):\n    return price * (1 - rate)\n")
+        formatter.write_text("def format_cny(amount):\n    return f'¥{amount}'\n")
+        (self.project / "tests" / "test_pricing.py").write_text(
+            "import unittest\nfrom src.pricing import apply_discount\nfrom lib.formatters import format_cny\n"
+            "class PricingTests(unittest.TestCase):\n"
+            "    def test_discount(self):\n"
+            "        with self.assertRaises(ValueError):\n"
+            "            apply_discount(100, -0.1)\n"
+            "    def test_format(self):\n"
+            "        self.assertEqual(format_cny(80), '¥80.00')\n"
+        )
+        bad_review = node("review-l2", "review.l2", "liege-maximo", kind="review",
+                          verifiers=["scope_guard", "test"])
+        with self.assertRaisesRegex(PlanValidationError, r"review-l2: unsupported verifiers \['test'\]"):
+            self.bridge.plan([bad_review], "planner", adaptive_verification=True)
+
+        fix_pricing = node("fix-pricing", "code.write", "solus-prime",
+                           write_scope=["src/pricing.py"], verifiers=["scope_guard", "test"])
+        fix_fmt = node("fix-formatters", "code.write", "solus-prime",
+                       write_scope=["lib/formatters.py"], verifiers=["scope_guard", "test"])
+        review = node("review-l2", "review.l2", "liege-maximo", kind="review",
+                      depends_on=["fix-pricing", "fix-formatters"])
+        accept = node("accept", "accept", "megatronus", kind="verify", depends_on=["review-l2"])
+        state = self.bridge.plan([fix_pricing, fix_fmt, review, accept], "planner", adaptive_verification=True)
+        run_id = state["run_id"]
+
+        first = self.dispatch(run_id, "fix-pricing")
+        pricing.write_text("def apply_discount(price, rate):\n    if rate < 0 or rate > 1:\n        raise ValueError('bad')\n    return price * (1 - rate)\n")
+        self.finish(run_id, first)
+        state = self.bridge.verify_pending(run_id)
+        self.assertEqual(self.bridge.metrics(run_id)["run"]["gate_checks"], 0)
+        self.assertEqual(state["pending_checks"][0]["status"], "waiting_for_writers")
+        self.assertEqual(state["ready_nodes"], ["fix-formatters"])
+
+        second = self.dispatch(run_id, "fix-formatters")
+        formatter.write_text("def format_cny(amount):\n    return f'¥{amount:.2f}'\n")
+        self.finish(run_id, second)
+        state = self.bridge.verify_pending(run_id)
+        self.assertEqual(self.bridge.metrics(run_id)["run"]["gate_checks"], 1)
+        self.assertIn("test", state["passed_gates"])
+        self.assertEqual(state["ready_nodes"], ["review-l2"])
+
+    @unittest.skipUnless(shutil.which("sandbox-exec"), "requires macOS sandbox runner")
+    @unittest.skipIf(os.environ.get("CYBERTRON_SANDBOX") == "1",
+                     "nested sandbox-exec is unsupported")
+    def test_removed_earlier_producer_does_not_deadlock_full_l2_review(self):
+        self.python_project()
+        (self.project / "lib").mkdir()
+        pricing = self.project / "src" / "pricing.py"
+        formatter = self.project / "lib" / "formatters.py"
+        pricing.write_text("def apply_discount(price, rate):\n    return price * (1 - rate)\n")
+        formatter.write_text("def format_cny(amount):\n    return f'¥{amount}'\n")
+        (self.project / "tests" / "test_pricing.py").write_text(
+            "import unittest\nfrom src.pricing import apply_discount\nfrom lib.formatters import format_cny\n"
+            "class PricingTests(unittest.TestCase):\n"
+            "    def test_discount(self):\n"
+            "        with self.assertRaises(ValueError):\n"
+            "            apply_discount(100, -0.1)\n"
+            "    def test_format(self):\n"
+            "        self.assertEqual(format_cny(80), '¥80.00')\n"
+        )
+        fix_pricing = node("fix-pricing", "code.write", "solus-prime", write_scope=["src/pricing.py"])
+        fix_fmt = node("fix-formatters", "code.write", "solus-prime",
+                       write_scope=["lib/formatters.py"], verifiers=["scope_guard", "test"])
+        review = node("review-l2", "review.l2", "liege-maximo", kind="review",
+                      depends_on=["fix-pricing", "fix-formatters"])
+        accept = node("accept", "accept", "megatronus", kind="verify", depends_on=["review-l2"])
+        run_id = self.bridge.plan([fix_pricing, fix_fmt, review, accept], "planner", adaptive_verification=True)["run_id"]
+
+        d1 = self.dispatch(run_id, "fix-pricing")
+        pricing.write_text("def apply_discount(price, rate):\n    if rate < 0 or rate > 1:\n        raise ValueError('bad')\n    return price * (1 - rate)\n")
+        self.finish(run_id, d1)
+        d2 = self.dispatch(run_id, "fix-formatters")
+        formatter.write_text("def format_cny(amount):\n    return f'¥{amount:.2f}'\n")
+        self.finish(run_id, d2)
+        state = self.bridge.verify_pending(run_id)
+        self.assertIn("review.l2.full", state["pending_gates"])
+
+        revised = self.bridge.plan_op(run_id, {
+            "op": "revise", "op_id": "drop-earlier", "plan_revision": 0,
+            "reason": "Keep fix-formatters and review all changed files",
+            "remove_nodes": ["fix-pricing"],
+            "nodes": [
+                dict(review, depends_on=["fix-formatters"]),
+                dict(accept, depends_on=["review-l2"]),
+            ],
+        })
+        self.assertEqual(revised["ready_nodes"], ["review-l2"])
+        rev_dispatch = self.dispatch(run_id, "review-l2")
+        for target in (pricing, formatter):
+            self.bridge.observe_review_read(run_id, rev_dispatch[0], rev_dispatch[1], str(target), "a" * 64)
+        self.finish(run_id, rev_dispatch)
+        acc_dispatch = self.dispatch(run_id, "accept")
+        self.bridge.verify_acceptance(run_id, acc_dispatch[0], acc_dispatch[1], True, "All files verified.")
+        self.assertEqual(self.finish(run_id, acc_dispatch)["status"], "completed")
+
+    def test_unsatisfiable_artifact_or_review_evidence_is_blocked_at_plan_time(self):
+        scan = node("check-tests", "scan.static", "onyx-prime", satisfies=["tests_intact"])
+        bad_artifact_intent = {
+            "goal": "Keep tests untouched",
+            "done": [{"id": "tests_intact", "criterion": "Tests remain untouched", "evidence": "artifact"}],
+            "confirmed": True,
+        }
+        with self.assertRaisesRegex(PlanValidationError, r"review|receipt"):
+            self.bridge.plan([scan], "planner", intent=bad_artifact_intent, adaptive_verification=True)
+
+        task_node = node("fix", "code.write", "solus-prime", write_scope=["src/app.py"], satisfies=["reviewed"])
+        bad_review_intent = {
+            "goal": "Review code",
+            "done": [{"id": "reviewed", "criterion": "Code reviewed", "evidence": "review"}],
+            "confirmed": True,
+        }
+        with self.assertRaisesRegex(PlanValidationError, r"kind='review'"):
+            self.bridge.plan([task_node], "planner", intent=bad_review_intent, adaptive_verification=True)
+
+    @unittest.skipUnless(shutil.which("sandbox-exec"), "requires macOS sandbox runner")
+    @unittest.skipIf(os.environ.get("CYBERTRON_SANDBOX") == "1",
+                     "nested sandbox-exec is unsupported")
+    def test_already_fixed_file_settles_without_change_when_verified_by_test(self):
+        self.python_project()
+        (self.project / "lib").mkdir()
+        pricing = self.project / "src" / "pricing.py"
+        formatter = self.project / "lib" / "formatters.py"
+        pricing.write_text("def apply_discount(price, rate):\n    if rate < 0 or rate > 1:\n        raise ValueError('bad')\n    return price * (1 - rate)\n")
+        formatter.write_text("def format_cny(amount):\n    return f'¥{amount:.2f}'\n")
+        (self.project / "tests" / "test_pricing.py").write_text(
+            "import unittest\nfrom src.pricing import apply_discount\nfrom lib.formatters import format_cny\n"
+            "class PricingTests(unittest.TestCase):\n"
+            "    def test_discount(self):\n"
+            "        with self.assertRaises(ValueError):\n"
+            "            apply_discount(100, -0.1)\n"
+            "    def test_format(self):\n"
+            "        self.assertEqual(format_cny(80), '¥80.00')\n"
+        )
+        fix_pricing = node("fix-pricing", "code.write", "solus-prime",
+                           write_scope=["src/pricing.py"], verifiers=["scope_guard", "test"])
+        fix_fmt = node("fix-formatters", "code.write", "solus-prime",
+                       write_scope=["lib/formatters.py"], verifiers=["scope_guard", "test"])
+        review = node("review-l2", "review.l2", "liege-maximo", kind="review",
+                      depends_on=["fix-pricing", "fix-formatters"])
+        accept = node("accept", "accept", "megatronus", kind="verify", depends_on=["review-l2"])
+        run_id = self.bridge.plan([fix_pricing, fix_fmt, review, accept], "planner", adaptive_verification=True)["run_id"]
+
+        d1 = self.dispatch(run_id, "fix-pricing")
+        s1 = self.finish(run_id, d1)
+        d2 = self.dispatch(run_id, "fix-formatters")
+        s2 = self.finish(run_id, d2)
+        self.assertEqual(s1["nodes"][0]["outcome"], "completed_without_change")
+        self.assertEqual(s2["nodes"][1]["outcome"], "completed_without_change")
+        self.assertIn(str(pricing), s2["nodes"][0]["artifacts"])
+        self.assertIn(str(formatter), s2["nodes"][1]["artifacts"])
+
+        state = self.bridge.verify_pending(run_id)
+        self.assertIn("test", state["passed_gates"])
+        self.assertEqual(state["ready_nodes"], ["review-l2"])
+        rev_dispatch = self.dispatch(run_id, "review-l2")
+        for target in (pricing, formatter):
+            self.bridge.observe_review_read(run_id, rev_dispatch[0], rev_dispatch[1], str(target), "a" * 64)
+        self.finish(run_id, rev_dispatch)
+        acc_dispatch = self.dispatch(run_id, "accept")
+        self.bridge.verify_acceptance(run_id, acc_dispatch[0], acc_dispatch[1], True, "Already-fixed files verified.")
+        self.assertEqual(self.finish(run_id, acc_dispatch)["status"], "completed")
+
+        # Lazy no-op on a still-buggy file must still fail the real test gate.
+        pricing.write_text("def apply_discount(price, rate):\n    return price * (1 - rate)\n")
+        buggy_run = self.bridge.plan([fix_pricing], "planner", adaptive_verification=True)["run_id"]
+        self.finish(buggy_run, self.dispatch(buggy_run, "fix-pricing"))
+        buggy_state = self.bridge.verify_pending(buggy_run)
+        self.assertEqual(buggy_state["status"], "blocked")
+        self.assertEqual(buggy_state["pending_checks"][0]["status"], "fail")

@@ -22,7 +22,8 @@ def main(argv: list[str] | None = None) -> int:
                                              "grant_request", "grant_approve", "grant_deny",
                                              "grant_revoke", "grants", "intercept",
                                              "gate_tool", "capabilities", "planning_tools", "verify_acceptance",
-                                             "planning_handoff", "review_read", "delete_path"))
+                                             "planning_handoff", "review_read", "delete_path",
+                                             "worktree_merge", "milestone"))
     parser.add_argument("--project", type=Path, required=True)
     args = parser.parse_args(argv)
     data = json.load(sys.stdin)
@@ -87,6 +88,15 @@ def main(argv: list[str] | None = None) -> int:
             result = {"recorded": True}
         elif args.operation == "delete_path":
             result = bridge.delete_path(data["run_id"], data["node_id"], data["path"])
+        elif args.operation == "worktree_merge":
+            result = bridge.worktree_merge(
+                data["run_id"], data["node_id"], data["decision"],
+                approver=data.get("approver", "human"),
+                via=data.get("via", "host"))
+        elif args.operation == "milestone":
+            action = data["action"]
+            kwargs = {k: v for k, v in data.items() if k != "action"}
+            result = bridge.milestone(action, **kwargs)
         elif args.operation == "metrics":
             result = V6HostBridge(args.project).metrics(data.get("run_id"))
         elif args.operation == "plan":
@@ -134,7 +144,8 @@ def main(argv: list[str] | None = None) -> int:
             result = bridge.review_plan(data["run_id"])
         elif args.operation == "ask":
             result = bridge.ask(data["run_id"], data["question"], data.get("answers"),
-                                approved=bool(data.get("approved")))
+                                approved=bool(data.get("approved")),
+                                source=data.get("source"))
         elif args.operation == "before":
             result = bridge.before(data["run_id"], data["node_id"], data["role"],
                                    data["card"], data["call_id"], data.get("active_token"))

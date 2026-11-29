@@ -57,6 +57,16 @@ def allowed_commands(role: str, commands: object) -> list[list[str]]:
 
 
 def _copy_inputs(project: Path, workspace: Path) -> None:
+    extra_ignore: set[str] = set()
+    config_file = project / ".cybertron" / "project.json"
+    if config_file.is_file() and not config_file.is_symlink():
+        try:
+            raw_ignore = json.loads(config_file.read_text(encoding="utf-8")).get("ignore_dirs", ())
+            if isinstance(raw_ignore, list):
+                extra_ignore = {str(item).strip().casefold() for item in raw_ignore if isinstance(item, str)}
+        except (OSError, ValueError):
+            extra_ignore = set()
+
     def ignore(directory: str, names: list[str]) -> set[str]:
         parent = Path(directory)
         ignored = set()
@@ -64,7 +74,8 @@ def _copy_inputs(project: Path, workspace: Path) -> None:
             path = parent / name
             relative = path.relative_to(project).as_posix().casefold()
             basename = name.casefold()
-            if (basename in PRUNED_DIRS or parent == project and basename in _BUILD_DIRS or
+            if (basename in PRUNED_DIRS or basename in extra_ignore
+                    or parent == project and basename in _BUILD_DIRS or
                     hard_denied(relative) or denied_for_reviewer(relative) or
                     denied_for_reviewer(basename) or basename in {
                         ".cybertron", ".config", ".docker", ".ssh", ".aws", "secrets"
@@ -194,6 +205,8 @@ def run_fenced_shell(project: Path, role: str, commands: object, cwd: str = ".",
             "PATH": search_path, "HOME": str(home), "TMPDIR": str(temp), "TMP": str(temp),
             "TEMP": str(temp), "XDG_CACHE_HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONHASHSEED": "0", "PYTEST_ADDOPTS": "-o cache_dir=" + str(temp / "pytest"),
+            "GOCACHE": str(temp / "go-cache"), "GOPATH": str(temp / "gopath"),
+            "CARGO_HOME": str(temp / "cargo-home"), "npm_config_cache": str(temp / "npm-cache"),
             "CARGO_TARGET_DIR": str(workspace / "target"), "LANG": "C",
         }
         developer_dir = Path("/private/var/select/developer_dir").resolve()

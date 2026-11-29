@@ -52,7 +52,19 @@ class DiffFacts:
     device_operation: bool = False
 
 
-def diff_facts(before: Snapshot, after: Snapshot, *, device_operation: bool = False) -> DiffFacts:
+def _path_matches_roots(path: str, roots: tuple[str, ...]) -> str | None:
+    for root in roots:
+        if root.endswith("/**"):
+            prefix = root[:-3]
+            if path == prefix or path.startswith(prefix + "/"):
+                return prefix
+        elif path == root:
+            return root
+    return None
+
+
+def diff_facts(before: Snapshot, after: Snapshot, *, device_operation: bool = False,
+               code_roots: tuple[str, ...] = (), test_roots: tuple[str, ...] = ()) -> DiffFacts:
     """Derive risk inputs from actual workspace bytes, never model arguments."""
     paths = tuple(sorted(path for path in before.entries.keys() | after.entries.keys()
                          if before.entries.get(path) != after.entries.get(path)
@@ -72,9 +84,16 @@ def diff_facts(before: Snapshot, after: Snapshot, *, device_operation: bool = Fa
         if path.endswith(".md"):
             continue
         parts = PurePosixPath(path).parts
-        if parts[0] == "tests":
+        if parts[0] == "tests" or _path_matches_roots(path, test_roots) is not None:
             continue
-        if len(parts) > 2 and parts[0] in {"src", "lib", "app"}:
+        matched_code = _path_matches_roots(path, code_roots)
+        if matched_code is not None:
+            root_parts = PurePosixPath(matched_code).parts
+            if len(parts) > len(root_parts) + 1:
+                modules.add("/".join(parts[: len(root_parts) + 1]))
+            else:
+                modules.add(matched_code)
+        elif len(parts) > 2 and parts[0] in {"src", "lib", "app"}:
             modules.add("/".join(parts[:2]))
         elif len(parts) > 1:
             modules.add(parts[0])

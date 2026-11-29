@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .scope_guard import ScopeGuard
+from .project_config import ProjectConfigError, load_project_config
+from .scope_guard import PRUNED_DIRS, ScopeGuard
 
 
 class CheckRejected(ValueError):
@@ -35,11 +36,26 @@ CHECK_TARGETS = {
 PROFILE_TOOLS = {
     "python": {"test": ("python3",)},
     "node": {"test": ("node",)},
+    "go": {"test": ("go",), "lint": ("go",), "build": ("go",)},
+    "rust": {"test": ("cargo",), "lint": ("cargo",), "build": ("cargo",)},
     "renode": {"sim": ("renode",)},
     "cmake-c": {"lint": ("cmake", "clang-tidy"), "build": ("cmake",)},
     "cmake-arm": {"lint": ("cmake", "clang-tidy", "arm-none-eabi-gcc"),
                   "build": ("cmake", "arm-none-eabi-gcc")},
 }
+
+_ROLE_CAPABILITY = {
+    "micronus-prime": "review.l1",
+    "nexus-prime": "toolchain",
+    "alchemist": "test.write",
+}
+
+_DEFAULT_CHECK_IGNORE = frozenset({
+    ".git", "node_modules", ".venv", "venv", "__pycache__",
+    ".mypy_cache", ".pytest_cache", ".ruff_cache", ".cache",
+    ".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache",
+    "coverage", ".tox", ".eggs", "dist", "target", ".gradle", ".idea",
+})
 
 
 @dataclass(frozen=True)
@@ -64,9 +80,24 @@ def detect_profile(project: Path) -> str:
         return "python"
     if (project / "package.json").is_file():
         return "node"
+    if (project / "go.mod").is_file():
+        return "go"
+    if (project / "Cargo.toml").is_file():
+        return "rust"
     if (project / "sim.resc").is_file() and (project / "sim.expect").is_file():
         return "renode"
     raise CheckRejected("no supported toolchain profile detected")
+
+
+def available_check_targets(project: Path) -> dict[str, tuple[str, str]]:
+    targets = dict(CHECK_TARGETS)
+    try:
+        cfg = load_project_config(project)
+    except ProjectConfigError:
+        return targets
+    for name, spec in cfg.checks.items():
+        targets[name] = (_ROLE_CAPABILITY[spec.role], spec.role)
+    return targets
 
 
 def _sandbox_profile(scratch: Path) -> str:
@@ -92,9 +123,13 @@ def _sandbox_profile(scratch: Path) -> str:
 
 
 def _check_ignore(project: Path, target: str):
-    ignored = {".git", "node_modules", ".venv", "__pycache__"}
+    ignored = set(_DEFAULT_CHECK_IGNORE)
     if target != "sim":
         ignored.add("build")
+    try:
+        ignored.update(load_project_config(project).ignore_dirs)
+    except ProjectConfigError:
+        pass
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         blocked = ignored | {".cybertron"} if Path(directory) == project else ignored
@@ -144,7 +179,12 @@ def _clang_tidy_sdk_args() -> list[str]:
 def _run(argv: list[str], cwd: Path, scratch: Path) -> CheckReceipt:
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(scratch),
            "TMPDIR": str(scratch), "TMP": str(scratch), "TEMP": str(scratch),
-           "XDG_CACHE_HOME": str(scratch), "PYTHONHASHSEED": "0", "LANG": "C"}
+           "XDG_CACHE_HOME": str(scratch),
+           "GOCACHE": str(scratch / "go-cache"),
+           "GOPATH": str(scratch / "gopath"),
+           "CARGO_HOME": str(scratch / "cargo-home"),
+           "npm_config_cache": str(scratch / "npm-cache"),
+           "PYTHONHASHSEED": "0", "LANG": "C"}
     command = " ".join(argv)
     try:
         result = subprocess.run([_binary("sandbox-exec"), "-p", _sandbox_profile(scratch), *argv],
@@ -160,7 +200,20 @@ def _run(argv: list[str], cwd: Path, scratch: Path) -> CheckReceipt:
 def check_profile(project: Path, target: str) -> str:
     """Check fixed runner prerequisites without running project code."""
     project = Path(project).resolve()
-    if not project.is_dir() or target not in CHECK_TARGETS:
+    if not project.is_dir():
+        raise CheckRejected("invalid project or check target")
+    try:
+        cfg = load_project_config(project)
+    except ProjectConfigError as exc:
+        raise CheckRejected(str(exc)) from exc
+    if target in cfg.checks:
+        spec = cfg.checks[target]
+        if not (project / spec.cwd).is_dir():
+            raise CheckRejected(f"check {target!r} cwd is absent: {spec.cwd}")
+        for tool in ("sandbox-exec", spec.argv[0]):
+            _binary(tool)
+        return f"custom:{spec.role}"
+    if target not in CHECK_TARGETS:
         raise CheckRejected("invalid project or check target")
     if target == "sim":
         if not (project / "sim.resc").is_file() or not (project / "sim.expect").is_file():
@@ -182,7 +235,7 @@ def check_profile(project: Path, target: str) -> str:
 
 def verification_tools(project: Path) -> dict:
     targets = {}
-    for target, (capability, role) in CHECK_TARGETS.items():
+    for target, (capability, role) in available_check_targets(project).items():
         try:
             status = {"available": True, "profile": check_profile(project, target)}
         except (CheckRejected, OSError) as exc:
@@ -201,6 +254,13 @@ def run_check(project: Path, target: str) -> dict:
         _copy_project(project, copy, target)
         inputs_sha256 = check_inputs_digest(copy, target)
         receipts: list[CheckReceipt] = []
+        if profile.startswith("custom:"):
+            spec = load_project_config(project).checks[target]
+            receipts.append(_run([_binary(spec.argv[0]), *spec.argv[1:]], copy / spec.cwd, scratch))
+            passed = bool(receipts) and all(item.exit == 0 for item in receipts)
+            return {"profile": profile, "target": target,
+                    "status": "pass" if passed else "fail", "inputs_sha256": inputs_sha256,
+                    "receipts": [item.to_dict() for item in receipts]}
         if profile == "renode":
             if target != "sim":
                 raise CheckRejected(f"{profile} profile does not provide {target}")
@@ -244,6 +304,14 @@ def run_check(project: Path, target: str) -> dict:
             if target != "test":
                 raise CheckRejected(f"{profile} profile does not provide {target}")
             receipts.append(_run([_binary("python3"), "-m", "unittest", "discover", "-s", "tests"], copy, scratch))
+        elif profile == "go":
+            go = _binary("go")
+            cmd = {"test": [go, "test", "./..."], "lint": [go, "vet", "./..."], "build": [go, "build", "./..."]}[target]
+            receipts.append(_run(cmd, copy, scratch))
+        elif profile == "rust":
+            cargo = _binary("cargo")
+            cmd = {"test": [cargo, "test"], "lint": [cargo, "clippy"], "build": [cargo, "check"]}[target]
+            receipts.append(_run(cmd, copy, scratch))
         else:
             if target != "test":
                 raise CheckRejected(f"{profile} profile does not provide {target}")

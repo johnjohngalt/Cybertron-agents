@@ -48,19 +48,22 @@ class ScopeReport:
 
 PRUNED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__",
                          ".mypy_cache", ".pytest_cache", ".ruff_cache", ".cache",
-                         ".gradle", ".idea"})
+                         ".gradle", ".idea", ".next", ".nuxt", ".turbo", ".svelte-kit",
+                         ".parcel-cache", "coverage", ".tox", ".eggs"})
 
 
 class ScopeGuard:
     """Check a node's actual workspace diff; never follow workspace symlinks."""
 
     def __init__(self, workspace: Path, write_scope: Iterable[str],
-                 access_mode: str = DEFAULT_ACCESS_MODE, *, host_manages_state: bool = False) -> None:
+                 access_mode: str = DEFAULT_ACCESS_MODE, *, host_manages_state: bool = False,
+                 allow_vcs_state: bool = False) -> None:
         self.workspace = Path(workspace).absolute()
         if not self.workspace.is_dir() or self.workspace.is_symlink():
             raise ScopeGuardError("workspace must be a real directory")
         self.access_mode = normalize_access_mode(access_mode)
         self.host_manages_state = host_manages_state
+        self.allow_vcs_state = allow_vcs_state
         self.write_scope = tuple(write_scope)
         for scope in self.write_scope:
             if not isinstance(scope, str) or not scope:
@@ -86,6 +89,10 @@ class ScopeGuard:
                          if not self._host_managed(path)})
 
     def _allowed(self, path: str, *, is_dir: bool) -> bool:
+        if self.allow_vcs_state and (path in {".git", ".git/objects", ".git/refs", ".git/logs",
+                                              ".git/index", ".git/COMMIT_EDITMSG", ".git/HEAD"}
+                                     or path.startswith((".git/objects/", ".git/refs/", ".git/logs/", ".git/index"))):
+            return True
         if self._hard_denied(path):
             return False
         if self.access_mode == "read-only":
