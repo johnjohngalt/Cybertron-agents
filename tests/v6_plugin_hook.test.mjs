@@ -55,6 +55,19 @@ test('workspace-write child rules bind to worktreePath when provided', () => {
     { action: 'edit', resource: '/tmp/repo/.cybertron/worktrees/r1/w1/src/a.py', effect: 'allow' });
   assert.deepEqual(rules.find(r => r.action === 'external_directory' && r.effect === 'allow'),
     { action: 'external_directory', resource: '/tmp/repo/.cybertron/worktrees/r1/w1/*', effect: 'allow' });
+
+  const withProject = childPermissionRules({
+    project: '/tmp/repo',
+    accessMode: 'workspace-write',
+    writeScope: ['src/a.py'],
+    externalScope: [],
+    worktreePath: '/tmp/repo/.cybertron/worktrees/r1/w1',
+  });
+  const editAllows = withProject.filter(r => r.action === 'edit' && r.effect === 'allow').map(r => r.resource);
+  assert.deepEqual(editAllows, [
+    '/tmp/repo/.cybertron/worktrees/r1/w1/src/a.py',
+    '.cybertron/worktrees/r1/w1/src/a.py',
+  ]);
 });
 
 test('danger-full-access keeps the open rule set and ignores external scope', () => {

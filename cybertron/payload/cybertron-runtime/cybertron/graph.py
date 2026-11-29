@@ -99,6 +99,12 @@ class PlanNode:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PlanNode":
+        if not isinstance(data, Mapping):
+            raise GraphRejected("invalid node payload: expected an object")
+        required = ("node_id", "kind", "capability", "role", "objective")
+        missing = [key for key in required if key not in data]
+        if missing:
+            raise GraphRejected(f"invalid node payload: missing required field(s): {', '.join(missing)}")
         try:
             return cls(
                 node_id=data["node_id"], kind=data["kind"],
@@ -118,7 +124,7 @@ class PlanNode:
                 check_target=data.get("check_target"),
             )
         except (KeyError, TypeError, ValueError) as exc:
-            raise GraphRejected("invalid node payload") from exc
+            raise GraphRejected(f"invalid node payload: {exc}") from exc
 
 
 class PlanGraph:

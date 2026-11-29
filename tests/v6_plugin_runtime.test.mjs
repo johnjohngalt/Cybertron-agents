@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { registerHooks } from 'node:module';
@@ -592,4 +592,73 @@ test('plugin gates nexus-prime pkg.install shell execution until cy_escalate and
     tool: 'shell', agent: 'nexus-prime', sessionID: 'nexus-child-2',
     input: { command: 'npm install zod' },
   });
+});
+
+test('vector-prime node with requires vcs.write and once grant runs git add and git commit in one dispatch', async () => {
+  const project = mkdtempSync(path.join(tmpdir(), 'cybertron-v6-vcs-grant-'));
+  try {
+    const tools = new Map();
+    const sessionHooks = new Map();
+    const toolHooks = new Map();
+    const storage = new Map();
+    const approvals = [];
+    const ctx = {
+      location: { project: { canonical: project } },
+      storage: { get: async k => storage.get(k), set: async (k, v) => storage.set(k, v), remove: async k => storage.delete(k) },
+      permission: { assert: async req => { approvals.push(req); } },
+      session: {
+        hook: async (n, fn) => sessionHooks.set(n, fn),
+        get: async ({ sessionID }) => sessionID === 'vec-child'
+          ? { agent: 'vector-prime', parentID: 'parent', permissions: storage.get(`perms/${sessionID}`) }
+          : sessionID === 'planner' ? { agent: 'thirteenth', parentID: 'parent' } : { agent: 'prima' },
+        update: async ({ sessionID, permissions }) => storage.set(`perms/${sessionID}`, permissions),
+        switchModel: async () => undefined,
+        wait: async () => undefined,
+      },
+      tool: {
+        transform: async fn => fn({ add: tool => tools.set(tool.name, tool) }),
+        hook: async (n, fn) => toolHooks.set(n, fn),
+      },
+    };
+    await plugin.setup(ctx);
+    await toolHooks.get('execute.before')({ tool: 'subagent', sessionID: 'parent', callID: 'p-vcs',
+      input: { description: 'plan commit', agentID: 'thirteenth' } });
+    await toolHooks.get('execute.after')({ tool: 'subagent', sessionID: 'parent', callID: 'p-vcs',
+      status: 'completed', input: { description: 'plan commit', agentID: 'thirteenth' },
+      result: { metadata: { sessionID: 'planner' } } });
+    const plan = JSON.parse((await tools.get('cy_plan').execute({
+      node: {
+        node_id: 'commit_a', kind: 'task', capability: 'vcs.checkpoint', role: 'vector-prime',
+        objective: 'Commit src/a.py', write_scope: [], requires: ['vcs.write'],
+        acceptance: ['committed'], verifiers: ['scope_guard'],
+      },
+    }, { agent: 'thirteenth', sessionID: 'planner' })).content);
+    await tools.get('cy_state').execute({ wait: true }, { agent: 'prima', sessionID: 'parent' });
+    const node = plan.nodes[0];
+
+    await tools.get('cy_escalate').execute({
+      node_id: 'commit_a', kind: 'vcs.write', mode: 'once', reason: 'Commit src/a.py',
+    }, { agent: 'prima', sessionID: 'parent' });
+    await tools.get('cy_ask').execute({ question: 'Approve git add/commit?' },
+      { agent: 'prima', sessionID: 'parent', messageID: 'm-vcs', id: 't-vcs' });
+
+    await toolHooks.get('execute.before')({ tool: 'subagent', sessionID: 'parent', callID: 'c-vec',
+      input: { description: node.card, agentID: 'vector-prime' } });
+    await toolHooks.get('execute.after')({ tool: 'subagent', sessionID: 'parent', callID: 'c-vec',
+      status: 'completed', result: { metadata: { sessionID: 'vec-child' } } });
+    await sessionHooks.get('context')({
+      agent: 'vector-prime', sessionID: 'vec-child', tools: { shell: {}, bash: {}, edit: {} }, system: [],
+    });
+
+    await toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'vector-prime', sessionID: 'vec-child',
+      input: { command: 'git add -- src/a.py' },
+    });
+    await toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'vector-prime', sessionID: 'vec-child',
+      input: { command: 'git commit -m "feat: add a"' },
+    });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
 });

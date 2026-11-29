@@ -61,6 +61,9 @@ class DshAdapterBundleTests(unittest.TestCase):
                      and "cybertron-dsh" not in line and not line.startswith("          ")]
         self.assertEqual(host_rows, [])
         self.assertIn("python: python3", patch)
+        for plugin_name in ("@deepseek-ai/dsh-tool-fs", "@deepseek-ai/dsh-tool-fs-search",
+                            "@deepseek-ai/dsh-tool-bash", "@deepseek-ai/dsh-tool-pwsh"):
+            self.assertIn(plugin_name, patch)
 
     def test_preset_isolates_the_compaction_service_provider(self):
         # A preset-mounted service provider must live in a cordis:group

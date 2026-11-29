@@ -746,6 +746,7 @@ export default Plugin.define({
             throw new Error('cy_delete needs a verified node binding');
           const result = await bridge('delete_path', project, {
             run_id: binding.run_id, node_id: binding.node_id, path: input.path,
+            call_id: binding.call_id,
           }, context.signal);
           if (result.status === 'needs_grant')
             throw new Error('Cybertron: dangerous.confirm grant required; call cy_escalate(kind=dangerous.confirm, node_id=...) then cy_ask');
@@ -783,9 +784,17 @@ export default Plugin.define({
       const boundRun = childBinding?.run_id || await ctx.storage.get(`run/${event.sessionID}`);
       const boundAccess = await ctx.storage.get(`access/${event.sessionID}`)
         || childBinding?.access_mode;
-      const boundBase = childBinding?.worktree_path || project;
+      const rawWritePath = event.input?.path ?? event.input?.filePath;
+      let boundBase = childBinding?.worktree_path || project;
+      if (childBinding?.worktree_path && typeof rawWritePath === 'string' && !path.isAbsolute(rawWritePath)) {
+        const relWt = path.relative(project, childBinding.worktree_path).split(path.sep).join('/');
+        const normalizedRaw = rawWritePath.replace(/\\/g, '/').replace(/^\.\//, '');
+        if (relWt && (normalizedRaw === relWt || normalizedRaw.startsWith(relWt + '/'))) {
+          boundBase = project;
+        }
+      }
       const writeTarget = ['write', 'edit'].includes(event.tool)
-        ? toolPath(boundBase, event.input?.path ?? event.input?.filePath) : null;
+        ? toolPath(boundBase, rawWritePath) : null;
       if (writeTarget && shellPolicy.cybertronRoles.includes(event.agent)) {
         if (boundAccess === 'read-only') throw new Error('This run is read-only');
         if (existsSync(writeTarget) && lstatSync(writeTarget).nlink > 1 &&
@@ -848,6 +857,7 @@ export default Plugin.define({
           const gate = await bridge('gate_tool', project, {
             run_id: boundRun, node_id: dispatch.node_id,
             tool: event.tool, input: event.input,
+            call_id: childBinding?.call_id,
           }, event.signal);
           if (gate.action === 'needs_grant')
             throw new Error(`Cybertron: grant required (${gate.kinds.join(', ')}) for node ${gate.node_id}; call cy_escalate, then cy_ask`);
@@ -1190,6 +1200,7 @@ export default Plugin.define({
           }
           if (!await ctx.storage.get(`bound/${event.sessionID}`)) {
             const permissions = childPermissionRules({
+              project,
               accessMode: binding.access_mode === 'danger-full-access' && !binding.write_scope.length
                 ? 'read-only' : binding.access_mode,
               writeScope: binding.write_scope,
@@ -1238,7 +1249,7 @@ export default Plugin.define({
             'Use cy_shell for this node. Allowed argv prefixes: ' + JSON.stringify(availableCommands) });
           if (binding.worktree_path) {
             event.system.push({ type: 'text', text:
-              `Cybertron isolated worktree: work exclusively inside ${binding.worktree_path} (branch ${binding.worktree_branch}). Use paths inside this worktree directory when reading or editing your write_scope.` });
+              `Cybertron isolated worktree: work exclusively inside ${binding.worktree_path} (branch ${binding.worktree_branch}). Use paths inside this worktree directory when reading or editing your write_scope. For cy_shell, cwd is already rooted at the worktree — pass "." or omit cwd.` });
           }
           if (binding.check_target) {
             event.system.push({ type: 'text', text: `This node requires cy_check with target "${binding.check_target}". Run that tool once now and return its real receipt to Prima.` });

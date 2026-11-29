@@ -1,9 +1,15 @@
+import io
+import json
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from cybertron.graph import PlanNode
 from cybertron.host_v6 import HostBridgeError, V6HostBridge
+from cybertron.host_v6_cli import main as cli_main
 
 
 def node(**overrides):
@@ -87,6 +93,78 @@ class GrantTests(unittest.TestCase):
         state = self.bridge.state(self.run_id)
         self.assertTrue(state["grants"])
         self.assertEqual(state["grants"][0]["status"], "pending")
+
+    def test_cli_grant_approve_preserves_requested_run_mode(self):
+        req = self.bridge.grant_request(self.run_id, "n1", "write.expand", mode="run")
+        buf = io.StringIO()
+        with patch.object(sys, "stdin", io.StringIO(json.dumps({
+            "run_id": self.run_id, "request_id": req["request_id"],
+            "approver": "human", "via": "opencode.permission",
+        }))), redirect_stdout(buf):
+            rc = cli_main(["grant_approve", "--project", self.temp.name])
+        self.assertEqual(rc, 0)
+        granted = json.loads(buf.getvalue())
+        self.assertEqual(granted["mode"], "run")
+        self.assertEqual(granted["max_uses"], 10)
+
+    def test_dispatch_once_grant_covers_git_add_and_commit_without_leaking_to_next_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge = V6HostBridge(Path(directory))
+            vector = PlanNode("commit_n", "task", "vcs.checkpoint", "vector-prime",
+                              "stage and commit", acceptance=("committed",),
+                              verifiers=("scope_guard",), requires=("vcs.write",))
+            plan = bridge.plan(vector.to_dict(), "host-session", objective="commit")
+            run_id = plan["run_id"]
+            req = bridge.grant_request(run_id, "commit_n", "vcs.write", mode="once")
+            bridge.grant_approve(run_id, req["request_id"])
+
+            started = bridge.before(run_id, "commit_n", "vector-prime",
+                                    bridge._card(vector), "call-commit-1")
+            self.assertNotIn("rejected", started)
+            bridge.after(run_id, "call-commit-1", started["token"], "child-1", "completed", 10)
+            bridge.bind(run_id, "call-commit-1", started["token"], "child-1", [])
+
+            add_gate = bridge.gate_tool(run_id, "commit_n", "shell",
+                                        {"command": "git add -- src/a.py"},
+                                        call_id="call-commit-1")
+            self.assertEqual(add_gate["action"], "allow")
+            self.assertTrue(add_gate.get("dispatch_grant"))
+
+            commit_gate = bridge.gate_tool(run_id, "commit_n", "shell",
+                                           {"command": "git commit -m 'feat: a'"},
+                                           call_id="call-commit-1")
+            self.assertEqual(commit_gate["action"], "allow")
+
+            # Finish dispatch 1 (simulate failure so node retries); dispatch 2 must require a new grant.
+            bridge.finish(run_id, started["token"], "child-1",
+                          call_id="call-commit-1", child_error=True)
+            retry = bridge.before(run_id, "commit_n", "vector-prime",
+                                  bridge._card(vector), "call-commit-2")
+            self.assertTrue(retry["rejected"])
+            self.assertEqual(retry["needs_grant"], ["vcs.write"])
+
+    def test_delete_path_honors_dispatch_dangerous_confirm_grant(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            target = project / "tmp_del"
+            target.mkdir()
+            (target / "a.txt").write_text("x", encoding="utf-8")
+            bridge = V6HostBridge(project)
+            node_obj = PlanNode("del_n", "task", "code.write", "solus-prime",
+                                "delete tmp", write_scope=(str(target),),
+                                acceptance=("deleted",), verifiers=("scope_guard",),
+                                requires=("dangerous.confirm",))
+            plan = bridge.plan(node_obj.to_dict(), "host-session", objective="del",
+                               access_mode="danger-full-access")
+            run_id = plan["run_id"]
+            req = bridge.grant_request(run_id, "del_n", "dangerous.confirm", mode="once")
+            bridge.grant_approve(run_id, req["request_id"])
+            started = bridge.before(run_id, "del_n", "solus-prime",
+                                    bridge._card(node_obj), "call-del-1")
+            self.assertNotIn("rejected", started)
+            res = bridge.delete_path(run_id, "del_n", str(target), call_id="call-del-1")
+            self.assertEqual(res["status"], "deleted")
+            self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":

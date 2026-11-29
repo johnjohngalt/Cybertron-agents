@@ -182,6 +182,10 @@ export function buildRolePersona(roleId, binding = {}, project = '') {
         'Cybertron 规划交接指令：按用户目标与约束调用 `cy_templates`、`cy_capabilities` 与 `cy_plan` 建图；简单单文件修复优先使用 `template: {"type": "bug_fix", ...}`；多写节点声明互不重叠的 `write_scope` 以启用并行 `git worktree` 隔离。',
       )
     }
+    parts.push(
+      '',
+      '节点字段速查：每个节点必填 `node_id`、`kind`（`task`/`review`/`verify`）、`capability`、`role`、`objective`、`write_scope`（数组，只读/审查/验证填 `[]`）、`acceptance`（非空字符串数组）、`verifiers`（必填 `["scope_guard"]`）；声明 `satisfies` 时须同时提供 `intent: {"goal": "...", "done": [{"id": "<小写id>", "criterion": "...", "evidence": "artifact|test|review|receipt"}]}`。',
+    )
     if (project && !binding?.run_id) {
       try {
         const knowledgeDir = path.join(project, '.cybertron', 'knowledge')
@@ -382,6 +386,9 @@ function buildChildDenyList(roleId, entry, restrictableNames) {
   const roleSpec = rolesManifest.roles[roleId]
   if (!roleSpec) return []
   const candidates = new Set()
+  if (!roleSpec.canRead) {
+    for (const name of READ_TOOLS) candidates.add(name)
+  }
   const isTaskWithWriteScope = entry?.kind === 'node'
     && entry?.nodeKind === 'task'
     && (entry?.access_mode === 'danger-full-access'
@@ -413,6 +420,7 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
   const pendingSupersede = new Map()
   const activeDispatches = new Map()
   const childBindings = new Map()
+  const resumableBindings = new Map()
   const pendingSpawns = []
   const execCallIds = new WeakMap()
   let callCounter = 0
@@ -444,12 +452,18 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
     })
   }
 
-  function claimPendingSpawn(parentSessionId, execCwd) {
+  function claimPendingSpawn(parentSessionId, execCwd, childLabel, childName) {
     if (!pendingSpawns.length) return null
     let index = -1
     if (execCwd) {
       const resolvedCwd = path.resolve(execCwd)
       index = pendingSpawns.findIndex(item => item.worktree_path && path.resolve(item.worktree_path) === resolvedCwd)
+    }
+    if (index < 0 && childLabel) {
+      index = pendingSpawns.findIndex(item => (item.label && item.label === childLabel) || (item.card && item.card === childLabel))
+    }
+    if (index < 0 && childName) {
+      index = pendingSpawns.findIndex(item => item.spawnName && item.spawnName === childName)
     }
     if (index < 0 && parentSessionId) {
       const matches = pendingSpawns
@@ -697,6 +711,8 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
           plan_revision: handoff?.plan_revision || null,
           supersede,
           project,
+          spawnName: args.name || null,
+          label: args.description || null,
           startedAt: Date.now(),
         })
         return pass()
@@ -746,6 +762,8 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
         worktree_branch: before.worktree_branch || null,
         parentSessionId: hostId,
         project,
+        spawnName: args.name || null,
+        label: node.card || parsed.card || args.description || null,
         startedAt: Date.now(),
         bound: false,
         afterSent: false,
@@ -780,6 +798,7 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
           node_id: binding.node_id,
           tool: mappedTool,
           input: args,
+          call_id: binding.call_id,
         }, exec?.signal, config)
         if (gate.action === 'needs_grant') {
           return {
@@ -809,15 +828,33 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
 
   async function onSubagentStart(info) {
     if (!info?.id) return null
+    const child = getAgentsService()?.get?.(info.id)
+    const childCwd = child?.session?.header?.cwd || child?.cwd || child?.workingDirectory || null
+    const childLabel = child?.descriptor?.label || child?.label || info?.label || null
+    const childName = child?.name || child?.descriptor?.name || null
     let binding = childBindings.get(info.id)
     if (!binding) {
-      const claimed = claimPendingSpawn(info.parentSessionId, null)
-      if (!claimed) return null
-      binding = { ...claimed, child_session_id: info.id }
+      const claimed = claimPendingSpawn(info.parentSessionId, childCwd, childLabel, childName)
+      if (claimed) {
+        binding = { ...claimed, child_session_id: info.id }
+      } else if (resumableBindings.has(info.id)) {
+        binding = { ...resumableBindings.get(info.id), child_session_id: info.id }
+      } else if (parsePlannerDispatch({ description: childLabel, name: childName })) {
+        binding = {
+          kind: 'planner',
+          role: 'thirteenth',
+          parentSessionId: info.parentSessionId,
+          run_id: activeRuns.get(info.parentSessionId) || null,
+          project: childCwd || process.cwd(),
+          child_session_id: info.id,
+          spawnName: childName,
+          label: childLabel,
+        }
+      }
+      if (!binding) return null
       childBindings.set(info.id, binding)
     }
 
-    const child = getAgentsService()?.get?.(info.id)
     if (child?.ctx) {
       const personaText = buildRolePersona(binding.role, binding, binding.project)
       const childSystemPrompt = getService(child.ctx, 'systemPrompt')
@@ -857,7 +894,12 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
   async function settleBinding(binding, stopReason, outputText) {
     if (!binding) return null
     if (binding.call_id) activeDispatches.delete(binding.call_id)
-    if (binding.child_session_id) childBindings.delete(binding.child_session_id)
+    if (binding.child_session_id) {
+      if (binding.kind === 'planner') {
+        resumableBindings.set(binding.child_session_id, { ...binding })
+      }
+      childBindings.delete(binding.child_session_id)
+    }
     if (binding.kind !== 'node') return null
 
     const toolStatus = stopReason === 'aborted' ? 'cancelled' : (stopReason === 'completed' ? 'completed' : 'error')
@@ -898,9 +940,31 @@ export function createDshGovernance(ctx, projectOf, config = {}) {
 
   async function onToolResult(exec, result) {
     const toolName = execToolName(exec)
+    if (READ_TOOLS.has(toolName) && !result?.isError) {
+      const binding = resolveChildBinding(exec)
+      if (binding?.kind === 'node' && ['micronus-prime', 'liege-maximo'].includes(binding.role)) {
+        const baseDir = binding.worktree_path || binding.project
+        for (const candidate of extractReadCandidates(exec)) {
+          const canonical = canonicalizeTarget(baseDir, candidate)
+          if (canonical && !outsideDirectory(binding.project, canonical)
+              && existsSync(canonical) && lstatSync(canonical).isFile()) {
+            try {
+              await callBridge('review_read', binding.project, {
+                run_id: binding.run_id,
+                call_id: binding.call_id,
+                child_session_id: binding.child_session_id || hostIdOf(exec),
+                path: canonical,
+                output_sha256: digestText(result?.value ?? result ?? ''),
+              }, exec?.signal, config)
+            } catch { /* non-fatal review read observation */ }
+          }
+        }
+      }
+      return null
+    }
     if (toolName !== 'subagent') return null
     // Real DSH async activations settle in `subagent/end`, not immediately when `subagent` returns { kind: 'activation' }.
-    if (result?.kind === 'activation') return null
+    if (!result?.isError && (result?.kind === 'activation' || result?.value?.kind === 'activation')) return null
 
     const callId = exec?.callId || exec?.callID || exec?.id || (exec && typeof exec === 'object' ? execCallIds.get(exec) : null)
     const dispatch = callId ? activeDispatches.get(callId) : null

@@ -414,6 +414,45 @@ class V6HostBridge:
                      grant_kind=grant["kind"], call_id=call_id, used_utc=_utc())
         return {**grant, "uses": grant["uses"] + 1}
 
+    def _dispatch_has_grant(self, run_id: str, node_id: str, kind: str,
+                            call_id: str | None) -> bool:
+        """Return True when an active dispatch already holds a valid consumed grant."""
+        if not call_id:
+            return False
+        events = self.events(run_id)
+        if not any(event["type"] == "dispatch.started" and event.get("call_id") == call_id
+                   and event.get("node_id") == node_id for event in events):
+            return False
+        if any(event["type"] in _DISPATCH_END_EVENTS and event.get("call_id") == call_id
+               for event in events):
+            return False
+        used_grants = [event.get("grant_id") for event in events
+                       if event["type"] == "grant.used" and event.get("call_id") == call_id
+                       and event.get("node_id") == node_id and event.get("grant_kind") == kind]
+        if not used_grants:
+            return False
+        revoked = {event.get("grant_id") for event in events if event["type"] == "grant.revoked"}
+        granted_by_id = {event.get("grant_id"): event for event in events
+                         if event["type"] == "grant.granted"}
+        now = datetime.now(timezone.utc)
+        for grant_id in used_grants:
+            if not grant_id or grant_id in revoked:
+                continue
+            grant = granted_by_id.get(grant_id)
+            if grant is None:
+                continue
+            if grant.get("mode") == "standing":
+                used = [item["used_utc"] for item in events
+                        if item["type"] == "grant.used" and item.get("grant_id") == grant_id]
+                anchor = self._grant_time(max(used)) if used else self._grant_time(grant["issued_utc"])
+                absolute = self._grant_time(grant["absolute_expires_utc"])
+                expires = min(anchor + timedelta(seconds=8 * 60 * 60), absolute)
+            else:
+                expires = self._grant_time(grant["expires_utc"])
+            if expires >= now:
+                return True
+        return False
+
     @_serialized
     def check(self, run_id: str, target: str, call_id: str | None = None,
               node_id: str | None = None, child_session_id: str | None = None) -> dict:
@@ -674,7 +713,8 @@ class V6HostBridge:
                 raise HostBridgeError(f"satisfies for {node_id!r} must be a string list")
             by_id[node_id].satisfies = tuple(done_ids)
 
-    def delete_path(self, run_id: str, node_id: str, path: str) -> dict:
+    def delete_path(self, run_id: str, node_id: str, path: str,
+                    *, call_id: str | None = None) -> dict:
         """Delete exactly one declared node path after a dangerous.confirm grant."""
         if not isinstance(path, str) or not path:
             raise HostBridgeError("delete path must be a nonempty string")
@@ -691,11 +731,12 @@ class V6HostBridge:
         if target in forbidden or any(part in {".git", ".opencode", ".cybertron"}
                                       for part in target.parts):
             raise HostBridgeError("delete path is hard-denied")
-        grant = self.check_grant(run_id, node_id, "dangerous.confirm", {})
-        if grant is None:
-            return {"status": "needs_grant", "node_id": node_id,
-                    "kind": "dangerous.confirm"}
-        self.consume_grant(run_id, grant["grant_id"], node_id, None)
+        if not self._dispatch_has_grant(run_id, node_id, "dangerous.confirm", call_id):
+            grant = self.check_grant(run_id, node_id, "dangerous.confirm", {})
+            if grant is None:
+                return {"status": "needs_grant", "node_id": node_id,
+                        "kind": "dangerous.confirm"}
+            self.consume_grant(run_id, grant["grant_id"], node_id, None)
         if not target.exists() and not target.is_symlink():
             self._append(run_id, "delete.absent", node_id=node_id, path=str(target))
             return {"status": "absent", "path": str(target)}
@@ -709,21 +750,26 @@ class V6HostBridge:
         return {"status": "deleted", "path": str(target)}
 
     def gate_tool(self, run_id: str, node_id: str, tool: str,
-                  payload: dict | str | None = None) -> dict:
+                  payload: dict | str | None = None,
+                  *, call_id: str | None = None) -> dict:
         """Infer and enforce Grants for a concrete tool call."""
         if node_id not in self._graph(run_id).nodes:
             raise HostBridgeError("tool gate needs a node in this run")
         kinds = infer_grants(tool, payload, self.project)
         if not kinds:
             return {"action": "allow"}
-        missing = [kind for kind in kinds
+        uncovered = [kind for kind in kinds
+                     if not self._dispatch_has_grant(run_id, node_id, kind, call_id)]
+        if not uncovered:
+            return {"action": "allow", "kinds": kinds, "dispatch_grant": True}
+        missing = [kind for kind in uncovered
                    if self.check_grant(run_id, node_id, kind, {}) is None]
         if missing:
             self._append(run_id, "grant.required", node_id=node_id,
                          kinds=missing, tool=tool, source="inferred")
             return {"action": "needs_grant", "node_id": node_id,
                     "kinds": missing, "tool": tool}
-        for kind in kinds:
+        for kind in uncovered:
             grant = self.check_grant(run_id, node_id, kind, {})
             if grant is not None:
                 self.consume_grant(run_id, grant["grant_id"], node_id, None)

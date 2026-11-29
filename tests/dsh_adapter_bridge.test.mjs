@@ -633,3 +633,143 @@ test('apply and lifecycle hooks never touch uninjected Cordis ctx properties', a
     rmSync(project, { recursive: true, force: true })
   }
 })
+
+test('dsh cy_plan accepts structured nodes + verify/accept, ignores wrapped activation results, cold-resumes thirteenth, and matches out-of-order spawns', async () => {
+  const project = mkdtempSync(path.join(os.tmpdir(), 'cybertron-dsh-regressions-'))
+  try {
+    const git = (...args) => spawnSync('git', args, { cwd: project, encoding: 'utf8' })
+    assert.equal(git('init').status, 0)
+    assert.equal(git('config', 'user.name', 'Tester').status, 0)
+    assert.equal(git('config', 'user.email', 'tester@example.com').status, 0)
+    mkdirSync(path.join(project, 'src'))
+    mkdirSync(path.join(project, 'tests'))
+    writeFileSync(path.join(project, 'pyproject.toml'), '[project]\nname = "demo"\n')
+    writeFileSync(path.join(project, 'tests', 'test_sample.py'), 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1, 1)\n')
+    assert.equal(git('add', '.').status, 0)
+    assert.equal(git('commit', '-m', 'init').status, 0)
+
+    const registered = new Map()
+    const preHooks = []
+    const resultHooks = []
+    const lifecycleListeners = new Map()
+    const agents = new Map()
+    const childPrompts = new Map()
+
+    const makeAgent = (id, sessionHeader, extra = {}) => {
+      const restrictable = new Set(['read', 'write', 'edit', 'apply_patch', 'bash', 'pwsh', 'glob', 'grep', 'subagent'])
+      const agent = {
+        id,
+        name: extra.name,
+        descriptor: extra.descriptor,
+        session: { id, header: sessionHeader },
+        options: { subagentDepth: sessionHeader.delegationDepth || 0 },
+        ctx: {
+          systemPrompt: { section: sec => childPrompts.set(id, sec) },
+          workingDirectory: { set: async () => undefined },
+          tools: { view: () => ({ restrictableNames: restrictable }), restrict: () => undefined },
+        },
+      }
+      agents.set(id, agent)
+      return agent
+    }
+
+    const ctx = {
+      tools: { register: (tool, opts) => registered.set(tool.name, { tool, opts }), guard: () => {} },
+      workingDirectory: { ensure: async () => project },
+      agents: { get: id => agents.get(id) },
+      on: (name, fn) => {
+        if (name === 'tools/pre-execute') preHooks.push(fn)
+        else if (name === 'tools/result') resultHooks.push(fn)
+        else if (name.startsWith('subagent/')) {
+          const list = lifecycleListeners.get(name) || []
+          list.push(fn)
+          lifecycleListeners.set(name, list)
+        }
+      },
+    }
+    apply(ctx, { python: 'python3' })
+    const emitLifecycle = async (name, info) => {
+      for (const fn of lifecycleListeners.get(name) || []) await fn(info)
+    }
+
+    const primaAgent = makeAgent('lead-reg', { id: 'lead-reg', delegationDepth: 0 })
+    const planExec = {
+      name: 'subagent',
+      callId: 'plan-reg-1',
+      agent: primaAgent,
+      arguments: Object.freeze({ name: 'thirteenth', description: '[thirteenth] plan', prompt: 'Plan' }),
+    }
+    assert.equal((await preHooks[0](planExec, async () => ({ kind: 'allow' }))).kind, 'allow')
+    const planner = makeAgent('planner-reg-1', { id: 'planner-reg-1', parentSession: 'lead-reg', delegationDepth: 1 }, {
+      name: 'thirteenth', descriptor: { label: '[thirteenth] plan' },
+    })
+    await emitLifecycle('subagent/start', { id: 'planner-reg-1', parentSessionId: 'lead-reg' })
+    await emitLifecycle('subagent/end', { id: 'planner-reg-1', parentSessionId: 'lead-reg', stopReason: 'completed' })
+
+    // Cold-resume thirteenth via send_message -> subagent/start fires again without pendingSpawns!
+    childPrompts.delete('planner-reg-1')
+    await emitLifecycle('subagent/start', { id: 'planner-reg-1', parentSessionId: 'lead-reg' })
+    assert.match(childPrompts.get('planner-reg-1').text, /第十三天尊/)
+    assert.equal(registered.get('cy_plan').opts.when({ agent: planner }), true)
+
+    // Structured cy_plan with verify (alchemist check_target='test') + accept (megatronus) succeeds (planned_verification=true).
+    const plan = JSON.parse(await registered.get('cy_plan').tool.execute({
+      intent: {
+        goal: 'Two parallel modules + test + accept',
+        done: [
+          { id: 'c1', criterion: 'a.py created', evidence: 'artifact' },
+          { id: 'c2', criterion: 'b.py created', evidence: 'artifact' },
+          { id: 't1', criterion: 'tests pass', evidence: 'test' },
+          { id: 'acc', criterion: 'accepted', evidence: 'receipt' },
+        ],
+      },
+      nodes: [
+        { node_id: 'w1', kind: 'task', capability: 'code.write', role: 'solus-prime',
+          objective: 'Write a.py', write_scope: ['src/a.py'], satisfies: ['c1'],
+          acceptance: ['a.py exists'], verifiers: ['scope_guard'] },
+        { node_id: 'w2', kind: 'task', capability: 'code.write', role: 'solus-prime',
+          objective: 'Write b.py', write_scope: ['src/b.py'], satisfies: ['c2'],
+          acceptance: ['b.py exists'], verifiers: ['scope_guard'] },
+        { node_id: 'v1', kind: 'verify', capability: 'test.write', role: 'alchemist',
+          objective: 'Run unittest suite', check_target: 'test', depends_on: ['w1', 'w2'], write_scope: [], satisfies: ['t1'],
+          acceptance: ['test passes'], verifiers: ['scope_guard'] },
+        { node_id: 'acc1', kind: 'verify', capability: 'accept', role: 'megatronus',
+          objective: 'Verify final acceptance', depends_on: ['v1'], write_scope: [], satisfies: ['acc'],
+          acceptance: ['all accepted'], verifiers: ['scope_guard'] },
+      ],
+    }, { agent: planner }))
+    assert.equal(plan.status, 'ready')
+    assert.equal(plan.planned_verification, true)
+    await emitLifecycle('subagent/end', { id: 'planner-reg-1', parentSessionId: 'lead-reg', stopReason: 'completed' })
+
+    // Dispatch w1 then w2, emit DSH wrapped ToolExecutionResult { isError: false, value: { kind: 'activation' } },
+    // and start children out-of-order (w2 starts before w1) matched by worktree cwd!
+    const exec1 = { name: 'subagent', callId: 'call-w1', agent: primaAgent,
+      arguments: Object.freeze({ name: 'solus-w1', description: plan.nodes[0].card, prompt: 'w1' }) }
+    const exec2 = { name: 'subagent', callId: 'call-w2', agent: primaAgent,
+      arguments: Object.freeze({ name: 'solus-w2', description: plan.nodes[1].card, prompt: 'w2' }) }
+    await preHooks[0](exec1, async () => ({ kind: 'allow' }))
+    await preHooks[0](exec2, async () => ({ kind: 'allow' }))
+
+    await resultHooks[0](exec1, { isError: false, value: { kind: 'activation', name: 'solus-w1' } })
+    await resultHooks[0](exec2, { isError: false, value: { kind: 'activation', name: 'solus-w2' } })
+    const midState = JSON.parse(await registered.get('cy_state').tool.execute({}, { agent: primaAgent }))
+    assert.equal(midState.active_dispatches.length, 2, 'wrapped activation result must not settle nodes prematurely')
+
+    // Start w2 before w1!
+    const child2 = makeAgent('real-child-w2', {
+      id: 'real-child-w2', parentSession: 'lead-reg', cwd: exec2.arguments.cwd, delegationDepth: 1,
+    }, { name: 'solus-w2', descriptor: { label: plan.nodes[1].card } })
+    const child1 = makeAgent('real-child-w1', {
+      id: 'real-child-w1', parentSession: 'lead-reg', cwd: exec1.arguments.cwd, delegationDepth: 1,
+    }, { name: 'solus-w1', descriptor: { label: plan.nodes[0].card } })
+    await emitLifecycle('subagent/start', { id: 'real-child-w2', parentSessionId: 'lead-reg' })
+    await emitLifecycle('subagent/start', { id: 'real-child-w1', parentSessionId: 'lead-reg' })
+    assert.match(childPrompts.get('real-child-w2').text, /`w2`/)
+    assert.match(childPrompts.get('real-child-w1').text, /`w1`/)
+    assert.equal(registered.get('cy_shell').opts.when({ agent: child2 }), true)
+    assert.equal(registered.get('cy_shell').opts.when({ agent: child1 }), true)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})

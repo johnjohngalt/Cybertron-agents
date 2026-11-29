@@ -6,6 +6,7 @@
  * enforces per-role cy_* tool admission via `when`, and dynamically injects the
  * 13 Cybertron Primes' system prompts & tool restrictions on `subagent/start`.
  */
+import { createHash } from 'node:crypto'
 import {
   callBridge,
   createDshGovernance,
@@ -14,6 +15,15 @@ import {
   jsonResult,
   rolesManifest,
 } from './bridge.js'
+
+const contentDigest = value => createHash('sha256').update(String(value), 'utf8').digest('hex')
+const hashNodeContent = node => {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return node
+  const { expected_content, ...rest } = node
+  return expected_content === undefined
+    ? node
+    : { ...rest, expected_content_sha256: contentDigest(expected_content) }
+}
 
 function compilePropertySchema(spec) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
@@ -30,7 +40,8 @@ function compilePropertySchema(spec) {
     if (spec.properties && typeof spec.properties === 'object' && !Array.isArray(spec.properties)) {
       const compiled = compileParameters(spec.properties)
       out.properties = compiled.properties
-      if (compiled.required) out.required = compiled.required
+      const req = Array.isArray(spec.required) && spec.required.length ? [...spec.required] : compiled.required
+      if (req?.length) out.required = req
     } else {
       out.properties = {}
     }
@@ -100,6 +111,29 @@ function runIsTerminal(state) {
   return Boolean(state) && (state.status === 'completed' || state.status === 'superseded')
 }
 
+const NODE_SCHEMA = {
+  type: 'object',
+  properties: {
+    node_id: { type: 'string', description: 'Unique node identifier.' },
+    kind: { type: 'string', enum: ['task', 'review', 'verify'], description: 'Node kind: task, review, or verify.' },
+    capability: { type: 'string', description: 'Capability from cy_capabilities, e.g. code.write, test.write, review.l2, accept.' },
+    role: { type: 'string', description: 'Assigned Cybertron Prime ID from cy_capabilities.' },
+    objective: { type: 'string', description: 'Clear task objective for the assigned role.' },
+    depends_on: { type: 'array', items: { type: 'string' }, description: 'Upstream node_ids this node depends on.' },
+    read_scope: { type: 'array', items: { type: 'string' }, description: 'Project-relative paths to inspect.' },
+    write_scope: { type: 'array', items: { type: 'string' }, description: 'Project-relative write paths; [] for read-only/review/verify.' },
+    external_scope: { type: 'array', items: { type: 'string' }, description: 'Literal outside-project path (single file).' },
+    acceptance: { type: 'array', items: { type: 'string' }, description: 'Non-empty list of node acceptance criteria.' },
+    verifiers: { type: 'array', items: { type: 'string' }, description: 'Must include "scope_guard"; tasks may add "loop1".' },
+    satisfies: { type: 'array', items: { type: 'string' }, description: 'Lowercase intent.done IDs covered by this node.' },
+    requires: { type: 'array', items: { type: 'string' }, description: 'Explicit grant kinds, e.g. pkg.install, vcs.write.' },
+    check_target: { type: 'string', description: 'Fixed check target for kind=verify (e.g. test, lint, build, sim) or diagnose.' },
+    expected_content: { type: 'string', description: 'Exact file text for single-file doc/code delivery.' },
+  },
+  required: ['node_id', 'kind', 'capability', 'role', 'objective', 'write_scope', 'acceptance', 'verifiers'],
+  additionalProperties: false,
+}
+
 export function apply(ctx, config = {}) {
   const projectOf = async exec => {
     if (exec?.agent === undefined) return process.cwd()
@@ -136,16 +170,95 @@ export function apply(ctx, config = {}) {
   // 1. cy_plan
   registerRoleTool({
     name: 'cy_plan',
-    description: 'Create or revise a validated Cybertron plan graph (owned by thirteenth). Provide a JSON payload: '
-      + 'one of {"node": {...}}, {"nodes": [...]}, {"template": {...}}, {"template_id": ..., "objective": ...}, '
-      + 'or {"operation": {...}} with "run_id".',
+    description: 'Create or revise a validated Cybertron plan graph (owned by thirteenth). Pass structured fields directly (nodes/node/template/template_id/intent or operation+run_id) or a JSON string in payload.',
     parameters: {
-      payload: { type: 'string', required: true, description: 'JSON object describing the plan or one graph operation.' },
+      payload: { type: 'string', description: 'Optional JSON string containing the full plan or revision payload (alternative to passing structured fields directly).' },
+      node: NODE_SCHEMA,
+      nodes: { type: 'array', items: NODE_SCHEMA, description: 'Ordered list of task/review/verify nodes.' },
+      template: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['bug_fix', 'read_only_scan'] },
+          objective: { type: 'string' },
+          write_scope: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['type', 'objective'],
+        additionalProperties: false,
+        description: 'Built-in plan template shortcut.',
+      },
+      template_id: { type: 'string', description: 'Learned template ID from cy_templates.' },
+      objective: { type: 'string', description: 'Overall task objective.' },
+      write_scope: { type: 'array', items: { type: 'string' }, description: 'Template target write scope.' },
+      test_scope: { type: 'array', items: { type: 'string' }, description: 'Template test scope.' },
+      skip: { type: 'array', items: { type: 'string' }, description: 'Capabilities to skip with template_id.' },
+      request_class: { type: 'string', description: 'Optional registered request class.' },
+      intent: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string' },
+          source: { type: 'string' },
+          done: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                criterion: { type: 'string' },
+                evidence: { type: 'string', enum: ['artifact', 'test', 'review', 'receipt'] },
+              },
+              required: ['id', 'criterion'],
+              additionalProperties: false,
+            },
+          },
+          non_goals: { type: 'array', items: { type: 'string' } },
+          forbidden_capabilities: { type: 'array', items: { type: 'string' } },
+          forbidden_paths: { type: 'array', items: { type: 'string' } },
+          confirmed: { type: 'boolean' },
+        },
+        required: ['goal', 'done'],
+        additionalProperties: false,
+        description: 'Intent contract required when nodes declare satisfies.',
+      },
+      satisfies: { type: 'object', additionalProperties: true, description: 'For templates only, map node IDs to arrays of criterion IDs.' },
+      parent_run_id: { type: 'string' },
+      supersedes_run_id: { type: 'string' },
+      seed_from_run_id: { type: 'string' },
+      change_reason: { type: 'string' },
+      access_mode: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'] },
+      slug: { type: 'string' },
+      session_title: { type: 'string' },
+      gates: { type: 'array', items: { type: 'string' } },
+      run_id: { type: 'string', description: 'Existing run_id when submitting an operation.' },
+      operation: {
+        type: 'object',
+        properties: {
+          op: { type: 'string', enum: ['revise', 'add_node', 'add_edge', 'reassign_role', 'split_node', 'retry_node', 'insert_gate', 'request_human'] },
+          op_id: { type: 'string' },
+          plan_revision: { type: 'integer' },
+          reason: { type: 'string' },
+          node: NODE_SCHEMA,
+          nodes: { type: 'array', items: NODE_SCHEMA },
+          remove_nodes: { type: 'array', items: { type: 'string' } },
+          retry_nodes: { type: 'array', items: { type: 'string' } },
+          gates: { type: 'array', items: { type: 'string' } },
+          node_id: { type: 'string' },
+          depends_on: { type: 'string' },
+          role: { type: 'string' },
+          feedback: { type: 'string' },
+          gate: { type: 'string' },
+          question: { type: 'string' },
+        },
+        required: ['op', 'op_id', 'plan_revision'],
+        additionalProperties: false,
+        description: 'Graph revision operation for an existing run.',
+      },
     },
     output: jsonOutput,
-    async execute(args, exec) {
+    async execute(args = {}, exec) {
       assertRoleAdmitted(exec, 'cy_plan')
-      const payload = parseObjectInput(args.payload, 'payload')
+      const payload = args?.payload !== undefined
+        ? parseObjectInput(args.payload, 'payload')
+        : (args && typeof args === 'object' && !Array.isArray(args) ? args : {})
       const project = await projectOf(exec)
       const hostId = hostIdOf(exec)
       const binding = gov.resolveChildBinding(exec)
@@ -154,9 +267,14 @@ export function apply(ctx, config = {}) {
       if (payload.operation) {
         const runId = payload.run_id || binding?.run_id || gov.getActiveRun(ownerId)
         if (typeof runId !== 'string' || !runId) throw new Error('operation requires run_id')
+        const operation = Array.isArray(payload.operation.nodes)
+          ? { ...payload.operation, nodes: payload.operation.nodes.map(hashNodeContent) }
+          : (payload.operation.node
+            ? { ...payload.operation, node: hashNodeContent(payload.operation.node) }
+            : payload.operation)
         result = await callBridge('plan_op', project, {
           run_id: runId,
-          operation: payload.operation,
+          operation,
           planner_session_id: hostId,
         }, exec?.signal, config)
       } else {
@@ -167,8 +285,8 @@ export function apply(ctx, config = {}) {
           throw new Error('Pending cy_new_run requires supersedes_run_id')
         }
         result = await callBridge('plan', project, {
-          node: payload.node,
-          nodes: payload.nodes,
+          node: payload.node && hashNodeContent(payload.node),
+          nodes: Array.isArray(payload.nodes) ? payload.nodes.map(hashNodeContent) : payload.nodes,
           template: payload.template,
           template_id: payload.template_id,
           objective: payload.objective,
@@ -186,6 +304,7 @@ export function apply(ctx, config = {}) {
           slug: payload.slug,
           session_title: payload.session_title,
           gates: payload.gates,
+          planned_verification: payload.planned_verification ?? true,
           host_session_id: ownerId,
           host: 'dsh',
         }, exec?.signal, config)
@@ -570,6 +689,7 @@ export function apply(ctx, config = {}) {
         run_id: runId,
         node_id: nodeId,
         path: args.path,
+        call_id: binding?.call_id,
       }, exec?.signal, config)
       if (result.status === 'needs_grant') {
         throw new Error('Cybertron: dangerous.confirm grant required; ask Prima to call cy_escalate(kind=dangerous.confirm, node_id=...) then cy_ask')

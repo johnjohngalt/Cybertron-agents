@@ -68,6 +68,20 @@
                 - **交付内容**：{实际产物路径与变更摘要}
                 - **验证情况**：{真实检查命令、退出码与人工确认记录，缺失项明确说明}
                 > 任务编号：`{run ID}` · 最终计划版本：第 `{最终版本}` 版
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-subagent-control

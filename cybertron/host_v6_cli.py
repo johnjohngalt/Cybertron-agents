@@ -54,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
             result = bridge.grant_approve(
                 data["run_id"], data["request_id"],
                 approver=data.get("approver", "human"),
-                via=data.get("via", "host"), mode=data.get("mode", "once"),
+                via=data.get("via", "host"), mode=data.get("mode"),
                 ttl_seconds=data.get("ttl_seconds"))
         elif args.operation == "grant_deny":
             result = bridge.grant_deny(data["run_id"], data["request_id"],
@@ -69,7 +69,8 @@ def main(argv: list[str] | None = None) -> int:
                                       data.get("input"), data.get("node_id"))
         elif args.operation == "gate_tool":
             result = bridge.gate_tool(data["run_id"], data["node_id"],
-                                      data["tool"], data.get("input"))
+                                      data["tool"], data.get("input"),
+                                      call_id=data.get("call_id"))
         elif args.operation == "capabilities":
             result = bridge.capabilities()
         elif args.operation == "planning_tools":
@@ -87,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
                                        data["path"], data["output_sha256"])
             result = {"recorded": True}
         elif args.operation == "delete_path":
-            result = bridge.delete_path(data["run_id"], data["node_id"], data["path"])
+            result = bridge.delete_path(data["run_id"], data["node_id"], data["path"],
+                                        call_id=data.get("call_id"))
         elif args.operation == "worktree_merge":
             result = bridge.worktree_merge(
                 data["run_id"], data["node_id"], data["decision"],

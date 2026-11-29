@@ -39,7 +39,7 @@ export function nativeToolStatus(event) {
  * external path is `ask`, so the host gates it per call and the kernel can
  * record that the gate ran. `danger-full-access` keeps the existing open set.
  */
-export function childPermissionRules({ accessMode, writeScope, externalScope, worktreePath }) {
+export function childPermissionRules({ project, accessMode, writeScope, externalScope, worktreePath }) {
   if (accessMode === 'danger-full-access') {
     return [
       { action: 'edit', resource: '*', effect: 'allow' },
@@ -56,7 +56,16 @@ export function childPermissionRules({ accessMode, writeScope, externalScope, wo
     ]
   }
   if (worktreePath) {
-    const wtScopes = (writeScope || []).map(resource => path.join(worktreePath, resource));
+    const absScopes = (writeScope || []).map(resource => path.join(worktreePath, resource));
+    let relScopes = [];
+    if (project && !outsideProject(project, worktreePath)) {
+      const relWt = path.relative(project, worktreePath).split(path.sep).join('/');
+      if (relWt) {
+        relScopes = (writeScope || []).map(resource =>
+          path.posix.join(relWt, String(resource).replace(/\\/g, '/')));
+      }
+    }
+    const wtScopes = [...new Set([...absScopes, ...relScopes])];
     return [
       { action: 'edit', resource: '*', effect: 'deny' },
       ...wtScopes.map(resource => ({ action: 'edit', resource, effect: 'allow' })),
