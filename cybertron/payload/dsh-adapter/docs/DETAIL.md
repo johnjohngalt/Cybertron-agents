@@ -77,7 +77,11 @@ All 17 tools compile their parameter definitions into strict JSON Schema
 Install the bundle directory with the plugin manager or:
 
 ```sh
+dsh plugin --profile <profile> add "$(cybertron dsh path)"
+# or pass the local checkout directory directly during development:
 dsh plugin --profile <profile> add /path/to/cybertron/dsh_adapter
 ```
 
 Then start a new session and select the `Cybertron` preset.
+
+> Note on headless runs: when DSH is started with `--approval-policy never`, `ctx.approval.request()` automatically returns `rejected`, so `cy_worktree_merge` preserves completed feature branches (`worktree.branch_preserved`) until merged manually or run in an interactive DSH UI session.

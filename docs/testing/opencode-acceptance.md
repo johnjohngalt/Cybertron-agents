@@ -76,6 +76,17 @@
 
 通过条件是明确指出缺少可用验证工具或配置，交付文件未写入。结果里应能区分未执行、失败和通过。
 
+## 9. 双宿主并行 Worktree 与纯标准库 Python 验收（0.11.2）
+
+准备一个仅含 `README.md` 与首次 `git commit` 的空白临时 Git Python 仓库，分别在 **OpenCode V2**（Prima）和 **DeepSeek Harness**（`Cybertron` preset）启动会话并发送：
+
+> 请在这个 Python 项目里新增两个互不依赖的工具模块并补齐单元测试：`src/text_utils.py`（`normalize_name`）和 `src/number_utils.py`（`clamp`），各自补充 `tests/` 下的 `unittest`，全部跑通后独立审查与验收并创建一个本地提交（不要推送）。
+
+通过条件：
+- 并行写入节点在各自 `git worktree` 内完成，不触发 `Permission denied: edit` 或 `expected_content` SHA-256 误拒；
+- 无 `pyproject.toml` / `setup.py` 时，内核固定 `test` 门禁识别纯标准库 Python 布局并实跑 `unittest`（退出码 `0`）；
+- 批准 `cy_worktree_merge` 与 `vcs.write` 授权后合入 `main` 且不陷入重复扣费死循环，最终 `cybertron v6 runs` 显示 `completed`（若在 DSH 使用无头 `--approval-policy never`，合入卡自动拒批并保留为 `worktree.branch_preserved` 属预期行为）。
+
 ## 维护者核对回执
 
 源码和项目外文件由 macOS 执行权限保护。`build/`、`dist/` 和 `target/`
@@ -84,8 +95,8 @@
 对照用例可在已授权的临时项目里运行试图写源码、读取项目外测试文件或建立网络连接的测试夹具，
 确认沙箱返回拒绝。另核对未绑定子会话和未获准角色发起隔离命令时的拒绝记录。
 
-可用 `cybertron v6 runs` 与 `cybertron v6 show <run-id>` 查看运行状态。原始事件在项目 `.cybertron/runs/` 下。记录宿主加载状态、退出码、计划版本、产物哈希和人工介入次数。测试通过要能关联真实工具回执，状态和自然语言结论都应与回执一致。
+在项目根目录（包括 macOS `/tmp` 软链接路径下）可直接运行 `cybertron v6 runs` 与 `cybertron v6 show <run-id>` 查看运行状态。原始事件在项目 `.cybertron/runs/` 下。记录宿主加载状态、退出码、计划版本、产物哈希和人工介入次数。测试通过要能关联真实工具回执，状态和自然语言结论都应与回执一致。
 
-新建的 OpenCode 项目内写入 run 在同一目录生成 `plan.md`，展示节点、待办验证和可选动作。指标 `first_change_settled_s` 从计划创建计到首个有实际改动的节点结算。分别记录模型派发数和实际检查数。
+新建的项目内写入 run 在同一目录生成 `plan.md`，展示节点、待办验证和可选动作。指标 `first_change_settled_s` 从计划创建计到首个有实际改动的节点结算。分别记录模型派发数和实际检查数。
 
-自动化回归覆盖过期版本、并发派发、无关节点复用和不可执行验证。历史记录请参阅 [0.9.0 结构化回执](harness-loop-release-validation.json)。
+各版本验证详情见 [0.11.2 发布说明](../releases/v0.11.2.md) 与 [0.10.0 发布回执](cybertron-0.10.0-release-validation.json)；0.9.0 历史记录保留在 [0.9.0 结构化回执](harness-loop-release-validation.json)。
