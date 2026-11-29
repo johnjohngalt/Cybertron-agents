@@ -128,7 +128,7 @@ const NODE_SCHEMA = {
     satisfies: { type: 'array', items: { type: 'string' }, description: 'Lowercase intent.done IDs covered by this node.' },
     requires: { type: 'array', items: { type: 'string' }, description: 'Explicit grant kinds, e.g. pkg.install, vcs.write.' },
     check_target: { type: 'string', description: 'Fixed check target for kind=verify (e.g. test, lint, build, sim) or diagnose.' },
-    expected_content: { type: 'string', description: 'Exact file text for single-file doc/code delivery.' },
+    expected_content: { type: 'string', description: 'ONLY for a single-file delivery whose literal byte-for-byte text was explicitly specified by the user (e.g. notes.md with one fixed sentence). OMIT for normal code/test implementation nodes; setting it pins a strict SHA-256 hash and rejects semantically valid implementations that differ by even one byte.' },
   },
   required: ['node_id', 'kind', 'capability', 'role', 'objective', 'write_scope', 'acceptance', 'verifiers'],
   additionalProperties: false,

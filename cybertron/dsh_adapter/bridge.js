@@ -184,7 +184,7 @@ export function buildRolePersona(roleId, binding = {}, project = '') {
     }
     parts.push(
       '',
-      '节点字段速查：每个节点必填 `node_id`、`kind`（`task`/`review`/`verify`）、`capability`、`role`、`objective`、`write_scope`（数组，只读/审查/验证填 `[]`）、`acceptance`（非空字符串数组）、`verifiers`（必填 `["scope_guard"]`）；声明 `satisfies` 时须同时提供 `intent: {"goal": "...", "done": [{"id": "<小写id>", "criterion": "...", "evidence": "artifact|test|review|receipt"}]}`。',
+      '节点字段速查：每个节点必填 `node_id`、`kind`（`task`/`review`/`verify`）、`capability`、`role`、`objective`、`write_scope`（数组，只读/审查/验证填 `[]`）、`acceptance`（非空字符串数组）、`verifiers`（必填 `["scope_guard"]`）；声明 `satisfies` 时须同时提供 `intent: {"goal": "...", "done": [{"id": "<小写id>", "criterion": "...", "evidence": "artifact|test|review|receipt"}]}`。禁止在普通代码或测试实现节点传入 `expected_content`（仅用户字面指定唯一全文的单文件交付才可传入）。若规划验收节点（`kind: "verify", capability: "accept", role: "megatronus"`），须设 `write_scope: []`、不填 `check_target`/`requires`，并确保其 `depends_on` 上游已覆盖所有非自身 `receipt` 的 `intent.done` 项。',
     )
     if (project && !binding?.run_id) {
       try {

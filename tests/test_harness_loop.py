@@ -584,3 +584,50 @@ class HarnessLoopTests(unittest.TestCase):
         buggy_state = self.bridge.verify_pending(buggy_run)
         self.assertEqual(buggy_state["status"], "blocked")
         self.assertEqual(buggy_state["pending_checks"][0]["status"], "fail")
+
+    def test_rejects_expected_content_sha256_on_code_and_test_nodes(self):
+        sha = hashlib.sha256(b"print('hi')\n").hexdigest()
+        for cap, role, path in (
+            ("code.write", "solus-prime", "src/app.py"),
+            ("test.write", "alchemist", "tests/test_app.py"),
+        ):
+            with self.subTest(cap=cap):
+                bad = node("n1", cap, role, write_scope=[path], expected_content_sha256=sha)
+                with self.assertRaises(PlanValidationError) as exc:
+                    self.bridge.plan([bad], "planner", adaptive_verification=True)
+                self.assertTrue(any(f["code"] == "node.expected_content" for f in exc.exception.findings))
+
+    def test_accept_binding_reports_specific_diagnostics(self):
+        impl = node("impl", "code.write", "solus-prime", write_scope=["src/app.py"], satisfies=["c1"])
+        rev = node("rev", "review.l2", "liege-maximo", kind="review", depends_on=["impl"], satisfies=["c2"])
+        intent = {
+            "goal": "Implement and review",
+            "done": [
+                {"id": "c1", "criterion": "code written", "evidence": "artifact"},
+                {"id": "c2", "criterion": "reviewed", "evidence": "review"},
+                {"id": "c3", "criterion": "final artifact criterion", "evidence": "artifact"},
+            ],
+            "confirmed": True,
+        }
+        # 1. check_target set on accept node
+        acc_target = node("acc", "accept", "megatronus", kind="verify",
+                          depends_on=["rev"], check_target="test", satisfies=["c3"])
+        with self.assertRaisesRegex(PlanValidationError, r"omit check_target"):
+            self.bridge.plan([impl, rev, acc_target], "planner", intent=intent, adaptive_verification=True)
+
+        # 2. non-empty grant requirement on accept node
+        acc_scope = node("acc", "accept", "megatronus", kind="verify",
+                         depends_on=["rev"], requires=["vcs.write"])
+        with self.assertRaisesRegex(PlanValidationError, r"must be read-only"):
+            self.bridge.plan([impl, rev, acc_scope], "planner", intent=intent, adaptive_verification=True)
+
+        # 3. uncovered intent.done IDs
+        acc_uncovered = node("acc", "accept", "megatronus", kind="verify", depends_on=["rev"])
+        with self.assertRaisesRegex(PlanValidationError, r"intent\.done IDs \['c3'\]"):
+            self.bridge.plan([impl, rev, acc_uncovered], "planner", intent=intent, adaptive_verification=True)
+
+        # 4. non-receipt evidence bound directly on accept node
+        acc_bad_ev = node("acc", "accept", "megatronus", kind="verify",
+                          depends_on=["rev"], satisfies=["c3"])
+        with self.assertRaisesRegex(PlanValidationError, r"\['c3'\].*evidence='receipt'"):
+            self.bridge.plan([impl, rev, acc_bad_ev], "planner", intent=intent, adaptive_verification=True)

@@ -4,7 +4,7 @@
 
 ![Cybertron Agents — Multi-Agent Framework for Intelligent Tasks](assets/cybertron-banner.jpg)
 
-[![Release](https://img.shields.io/badge/release-v0.11.1-8b8cff?style=for-the-badge)](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.11.1)
+[![Release](https://img.shields.io/badge/release-v0.11.2-8b8cff?style=for-the-badge)](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.11.2)
 [![CI](https://img.shields.io/github/actions/workflow/status/zhiwenC125/Cybertron-agents/verify.yml?branch=main&style=for-the-badge&label=verify)](https://github.com/zhiwenC125/Cybertron-agents/actions/workflows/verify.yml)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-73f8ff?style=for-the-badge)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-f67adf?style=for-the-badge)](LICENSE)
@@ -26,16 +26,16 @@
 ### npm · 不需要全局 `cybertron` 命令
 
 ```bash
-npx -y cybertron-agents@0.11.1 init --dry-run
-npx -y cybertron-agents@0.11.1 init --apply
-npx -y cybertron-agents@0.11.1 models setup
-npx -y cybertron-agents@0.11.1 doctor --global
+npx -y cybertron-agents@0.11.2 init --dry-run
+npx -y cybertron-agents@0.11.2 init --apply
+npx -y cybertron-agents@0.11.2 models setup
+npx -y cybertron-agents@0.11.2 doctor --global
 ```
 
 npx 只运行一次，不会留下全局 `cybertron` 命令；后续命令继续带 npx 即可。若希望直接使用 `cybertron`：
 
 ```bash
-npm install -g cybertron-agents@0.11.1
+npm install -g cybertron-agents@0.11.2
 cybertron --version
 ```
 
@@ -44,7 +44,7 @@ cybertron --version
 ### pipx · Python 隔离安装
 
 ```bash
-pipx install cybertron-agents==0.11.1
+pipx install cybertron-agents==0.11.2
 pipx ensurepath
 # 重新打开终端后继续
 cybertron init --apply
@@ -57,7 +57,7 @@ cybertron doctor --global
 ### GitHub Release · 可先审阅安装脚本
 
 ```bash
-curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.11.1/install.sh -o install.sh
+curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.11.2/install.sh -o install.sh
 bash install.sh --dry-run
 bash install.sh --apply
 ```
@@ -103,7 +103,7 @@ flowchart TD
 ## 🪐 两个宿主
 
 - **OpenCode V2**：主集成路径。十三角色由 [`cybertron/registry.py`](cybertron/registry.py) 定义，配置由导出器生成；原生子代理卡片、权限、运行账本和工具回执共同构成执行证据。
-- **DeepSeek Harness**：随包分发的 `Cybertron` preset（单一预设动态调度 13 天尊、全量 17 个 `cy_*` 工具、并行 Worktree 隔离、Cordis 守卫与原生审批卡）。建议使用持久安装入口的 `dsh path` 挂载到 DSH：`pipx install cybertron-agents==0.11.1` 或 `npm install -g cybertron-agents@0.11.1` 后执行 `dsh plugin --profile desktop add "$(cybertron dsh path)"`（Shell 安装入口使用 `"${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/cybertron" dsh path`），重启 DSH 后选择 `Cybertron` 预设即可。[查看详情 →](cybertron/dsh_adapter/docs/DETAIL.md)
+- **DeepSeek Harness**：随包分发的 `Cybertron` preset（单一预设动态调度 13 天尊、全量 17 个 `cy_*` 工具、并行 Worktree 隔离、Cordis 守卫与原生审批卡）。建议使用持久安装入口的 `dsh path` 挂载到 DSH：`pipx install cybertron-agents==0.11.2` 或 `npm install -g cybertron-agents@0.11.2` 后执行 `dsh plugin --profile desktop add "$(cybertron dsh path)"`（Shell 安装入口使用 `"${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/cybertron" dsh path`），重启 DSH 后选择 `Cybertron` 预设即可。[查看详情 →](cybertron/dsh_adapter/docs/DETAIL.md)
 
 ## 🛡️ 安全边界
 
@@ -127,7 +127,7 @@ python3 cybertron_primes_engine.py
 
 - [文档目录](docs/README.md) · [当前开发状态](DEVELOPMENT_PLAN.md)
 - [安装与升级](docs/packaging-and-installation.md) · [OpenCode 自然语言验收](docs/testing/opencode-acceptance.md)
-- [v0.11.1 发布说明](docs/releases/v0.11.1.md) · [历史里程碑](docs/stages/v6-progress.md)
+- [v0.11.2 发布说明](docs/releases/v0.11.2.md) · [历史里程碑](docs/stages/v6-progress.md)
 
 ---
 
@@ -135,6 +135,6 @@ python3 cybertron_primes_engine.py
 
 **Plan with intent. Execute with boundaries. Verify with evidence.**
 
-MIT License · [Cybertron v0.11.1](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.11.1)
+MIT License · [Cybertron v0.11.2](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.11.2)
 
 </div>

@@ -71,6 +71,28 @@ class CheckReceipt:
         return vars(self).copy()
 
 
+def _has_bare_python_layout(project: Path) -> bool:
+    """Detect bare Python projects (requirements.txt or project-owned .py files)."""
+    requirements = project / "requirements.txt"
+    if requirements.is_file() and not requirements.is_symlink():
+        return True
+    ignored = set(_DEFAULT_CHECK_IGNORE) | {".cybertron"}
+    try:
+        ignored.update(load_project_config(project).ignore_dirs)
+    except ProjectConfigError:
+        pass
+    for dirpath, dirnames, filenames in os.walk(project, followlinks=False):
+        current = Path(dirpath)
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if name not in ignored and not (current / name).is_symlink()
+        )
+        for name in filenames:
+            if name.endswith(".py") and not (current / name).is_symlink():
+                return True
+    return False
+
+
 def detect_profile(project: Path) -> str:
     if (project / "CMakeLists.txt").is_file():
         if any(project.rglob("*.ioc")) or any(project.rglob("*toolchain*.cmake")):
@@ -86,6 +108,8 @@ def detect_profile(project: Path) -> str:
         return "rust"
     if (project / "sim.resc").is_file() and (project / "sim.expect").is_file():
         return "renode"
+    if _has_bare_python_layout(project):
+        return "python"
     raise CheckRejected("no supported toolchain profile detected")
 
 
@@ -303,7 +327,8 @@ def run_check(project: Path, target: str) -> dict:
         elif profile == "python":
             if target != "test":
                 raise CheckRejected(f"{profile} profile does not provide {target}")
-            receipts.append(_run([_binary("python3"), "-m", "unittest", "discover", "-s", "tests"], copy, scratch))
+            start_dir = "tests" if (copy / "tests").is_dir() else "."
+            receipts.append(_run([_binary("python3"), "-m", "unittest", "discover", "-s", start_dir], copy, scratch))
         elif profile == "go":
             go = _binary("go")
             cmd = {"test": [go, "test", "./..."], "lint": [go, "vet", "./..."], "build": [go, "build", "./..."]}[target]

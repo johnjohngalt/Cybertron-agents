@@ -773,3 +773,71 @@ test('dsh cy_plan accepts structured nodes + verify/accept, ignores wrapped acti
     rmSync(project, { recursive: true, force: true })
   }
 })
+
+test('cy_plan schema and thirteenth prompt guard against expected_content on code/test nodes and document accept rules', async () => {
+  const project = mkdtempSync(path.join(os.tmpdir(), 'cybertron-dsh-thirteenth-guard-'))
+  try {
+    const registered = new Map()
+    const preHooks = []
+    const lifecycleListeners = new Map()
+    const agents = new Map()
+    const childPrompts = new Map()
+    const makeAgent = (id, sessionHeader, extra = {}) => {
+      const restrictable = new Set(['read', 'write', 'edit', 'apply_patch', 'bash', 'pwsh', 'glob', 'grep', 'subagent'])
+      const agent = {
+        id,
+        name: extra.name,
+        descriptor: extra.descriptor,
+        session: { id, header: sessionHeader },
+        options: { subagentDepth: sessionHeader.delegationDepth || 0 },
+        ctx: {
+          systemPrompt: { section: sec => childPrompts.set(id, sec) },
+          workingDirectory: { set: async () => undefined },
+          tools: { view: () => ({ restrictableNames: restrictable }), restrict: () => undefined },
+        },
+      }
+      agents.set(id, agent)
+      return agent
+    }
+    const ctx = {
+      tools: { register: (tool, opts) => registered.set(tool.name, { tool, opts }), guard: () => {} },
+      workingDirectory: { ensure: async () => project },
+      agents: { get: id => agents.get(id) },
+      on: (name, fn) => {
+        if (name === 'tools/pre-execute') preHooks.push(fn)
+        else if (name.startsWith('subagent/')) {
+          const list = lifecycleListeners.get(name) || []
+          list.push(fn)
+          lifecycleListeners.set(name, list)
+        }
+      },
+    }
+    apply(ctx, { python: 'python3' })
+    const emitLifecycle = async (name, info) => {
+      for (const fn of lifecycleListeners.get(name) || []) await fn(info)
+    }
+
+    const cyPlanDef = registered.get('cy_plan').tool
+    const expDesc = cyPlanDef.parameters.properties.nodes.items.properties.expected_content.description
+    assert.match(expDesc, /OMIT for normal code\/test/i)
+
+    const primaAgent = makeAgent('lead-guard', { id: 'lead-guard', delegationDepth: 0 })
+    const call = {
+      name: 'subagent',
+      callId: 'call-th-guard',
+      agent: primaAgent,
+      arguments: Object.freeze({ name: 'thirteenth', description: '[thirteenth] plan', prompt: 'plan python repo' }),
+    }
+    await preHooks[0](call, async () => ({ kind: 'allow' }))
+    makeAgent('child-th-guard', {
+      id: 'child-th-guard', parentSession: 'lead-guard', delegationDepth: 1,
+    }, { name: 'thirteenth', descriptor: { label: '[thirteenth] plan' } })
+    await emitLifecycle('subagent/start', { id: 'child-th-guard', parentSessionId: 'lead-guard' })
+
+    const prompt = childPrompts.get('child-th-guard').text
+    assert.match(prompt, /禁止在普通代码或测试实现节点传入 `expected_content`/)
+    assert.match(prompt, /capability: "accept", role: "megatronus"/)
+  } finally {
+    rmSync(project, { recursive: true, force: true })
+  }
+})

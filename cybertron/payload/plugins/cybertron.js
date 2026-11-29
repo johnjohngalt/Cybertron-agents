@@ -133,7 +133,7 @@ const nodeInput = {
     check_target: { type: 'string', pattern: '^[a-z][a-z0-9:_-]{0,47}$',
       description: 'Only for a fixed verify node or diagnostic reproduction. Omit for implementation, inline checks, review and acceptance.' },
     expected_content: { type: 'string',
-      description: 'Exact requested text of a single file. Include the requested trailing newline, if any.' },
+      description: 'ONLY for a single-file delivery whose exact literal text was explicitly requested by the user (include trailing newline if requested). OMIT for normal code or test implementation nodes.' },
   },
   required: ['node_id', 'kind', 'capability', 'role', 'objective', 'write_scope', 'acceptance', 'verifiers'],
   additionalProperties: false,

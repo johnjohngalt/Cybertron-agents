@@ -1076,6 +1076,14 @@ class V6HostBridge:
                 self._assert_write_roles([node])
             except HostBridgeError as exc:
                 add("blocking", "node.write_scope", str(exc), node.node_id)
+            if (node.expected_content_sha256 is not None
+                    and node.capability in {"code.write", "code.refactor", "code.port", "code.transform", "test.write"}
+                    and not node.external_scope):
+                add("blocking", "node.expected_content",
+                    "expected_content is reserved for exact-text single-file document or external deliveries; "
+                    "omit expected_content on code/test implementation nodes so the worker's real "
+                    "implementation is not rejected by a hidden SHA-256 mismatch",
+                    node.node_id)
             if (node.role == "nexus-prime"
                     and any(any(name in scope for name in _MANIFEST_NAMES) for scope in node.write_scope)
                     and "pkg.install" not in node.requires):
@@ -1108,14 +1116,43 @@ class V6HostBridge:
                 dependencies = {other.node_id for other in graph.nodes.values()
                                 if node.node_id != other.node_id
                                 and node.node_id in affected_subgraph(graph, other.node_id)}
-                if (node.check_target or node.write_scope or node.external_scope or node.requires
-                        or not dependencies or any(
-                            not any(done.id in graph.nodes[dep].satisfies for dep in dependencies)
-                            for done in (graph.intent.done if graph.intent else ())
-                            if done.id not in node.satisfies or done.evidence != "receipt")):
-                    add("blocking", "accept.binding",
-                        "acceptance verification needs read-only dependencies covering the acceptance criteria",
-                        node.node_id)
+                accept_errors: list[str] = []
+                if node.check_target:
+                    accept_errors.append(
+                        f"accept node must omit check_target (got {node.check_target!r})"
+                    )
+                if node.write_scope or node.external_scope or node.requires:
+                    accept_errors.append(
+                        "accept node must be read-only (write_scope=[], external_scope=[], requires=[])"
+                    )
+                if not dependencies:
+                    accept_errors.append(
+                        "accept node must depend on at least one upstream node via depends_on"
+                    )
+                else:
+                    done_items = graph.intent.done if graph.intent else ()
+                    bad_self_evidence = [
+                        done.id for done in done_items
+                        if done.id in node.satisfies and done.evidence != "receipt"
+                        and not any(done.id in graph.nodes[dep].satisfies for dep in dependencies)
+                    ]
+                    uncovered_done = [
+                        done.id for done in done_items
+                        if done.id not in node.satisfies
+                        and not any(done.id in graph.nodes[dep].satisfies for dep in dependencies)
+                    ]
+                    if bad_self_evidence:
+                        accept_errors.append(
+                            f"done criteria {bad_self_evidence} bound directly on accept node require "
+                            "evidence='receipt' (or an upstream dependency satisfying them)"
+                        )
+                    if uncovered_done:
+                        accept_errors.append(
+                            f"accept node must depend (directly or transitively) on upstream nodes satisfying "
+                            f"intent.done IDs {uncovered_done} (move post-accept nodes or bind their criteria upstream)"
+                        )
+                if accept_errors:
+                    add("blocking", "accept.binding", "; ".join(accept_errors), node.node_id)
                 else:
                     gate_nodes.setdefault("accept", []).append(node)
             elif node.kind == "task" and node.capability == "diagnose" and node.check_target is not None:

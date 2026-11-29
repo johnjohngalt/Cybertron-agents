@@ -4,34 +4,56 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from .host_v6 import HostBridgeError, V6HostBridge
 
 
-def _runs(project: Path) -> list[dict]:
-    bridge = V6HostBridge(project)
-    root = project / ".cybertron" / "runs"
+def _resolve_project(project_arg: str | None) -> Path:
+    caller = Path(os.environ.get("CYBERTRON_PROJECT_CWD") or ".").resolve()
+    if not project_arg:
+        return caller
+    requested = Path(project_arg)
+    return (requested if requested.is_absolute() else caller / requested).resolve()
+
+
+def _runs(project: Path, warnings: list[str] | None = None) -> list[dict]:
+    resolved = Path(project).resolve()
+    bridge = V6HostBridge(resolved)
+    root = resolved / ".cybertron" / "runs"
     if not root.is_dir():
         return []
     runs = []
     for directory in sorted(root.iterdir()):
-        if directory.is_symlink() or not directory.is_dir():
+        if directory.is_symlink():
+            if warnings is not None:
+                warnings.append(f"{directory.name}: run directory may not be a symlink")
+            continue
+        if not directory.is_dir():
             continue
         run_file = directory / "run.json"
-        if not run_file.is_file() or run_file.is_symlink():
+        if run_file.is_symlink() or not run_file.is_file():
+            if warnings is not None:
+                warnings.append(f"{directory.name}: missing or symlinked run.json")
             continue
         try:
             data = json.loads(run_file.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            if warnings is not None:
+                warnings.append(f"{directory.name}: unreadable run.json ({exc})")
             continue
-        run_id = data.get("run_id")
+        run_id = data.get("run_id") if isinstance(data, dict) else None
         if not isinstance(run_id, str):
+            if warnings is not None:
+                warnings.append(f"{directory.name}: invalid run_id")
             continue
         try:
             state = bridge.state(run_id)
-        except HostBridgeError:
+        except (HostBridgeError, OSError, ValueError, KeyError, TypeError) as exc:
+            if warnings is not None:
+                warnings.append(f"{directory.name}: {exc}")
             continue
         runs.append({"meta": data, "state": state})
     runs.sort(key=lambda item: item["meta"].get("created_utc") or "")
@@ -47,7 +69,14 @@ def _coverage(state: dict) -> str:
 
 
 def cmd_runs(args) -> int:
-    runs = _runs(Path(args.project).resolve())
+    warnings: list[str] = []
+    try:
+        runs = _runs(_resolve_project(getattr(args, "project", None)), warnings=warnings)
+    except HostBridgeError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
+    for warning in warnings:
+        print(f"警告: 跳过异常 run {warning}", file=sys.stderr)
     if not runs:
         print("没有 v6 run。")
         return 0
@@ -63,8 +92,8 @@ def cmd_runs(args) -> int:
 
 
 def cmd_show(args) -> int:
-    bridge = V6HostBridge(Path(args.project).resolve())
     try:
+        bridge = V6HostBridge(_resolve_project(getattr(args, "project", None)))
         state = bridge.state(args.run)
     except HostBridgeError as exc:
         print(f"错误: {exc}", file=sys.stderr)
@@ -98,8 +127,8 @@ def cmd_show(args) -> int:
 
 
 def cmd_grants(args) -> int:
-    bridge = V6HostBridge(Path(args.project).resolve())
     try:
+        bridge = V6HostBridge(_resolve_project(getattr(args, "project", None)))
         grants = bridge.grants(args.run)
     except HostBridgeError as exc:
         print(f"错误: {exc}", file=sys.stderr)
@@ -118,26 +147,26 @@ def cmd_grants(args) -> int:
 
 
 def cmd_lineage(args) -> int:
-    bridge = V6HostBridge(Path(args.project).resolve())
-    run_id = args.run
-    seen = set()
-    chain = []
-    while run_id and run_id not in seen:
-        seen.add(run_id)
-        try:
+    try:
+        bridge = V6HostBridge(_resolve_project(getattr(args, "project", None)))
+        run_id = args.run
+        seen = set()
+        chain = []
+        while run_id and run_id not in seen:
+            seen.add(run_id)
             state = bridge.state(run_id)
-        except HostBridgeError as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 2
-        run_file = Path(state["run_dir"]) / "run.json"
-        meta = {}
-        if run_file.is_file():
-            try:
-                meta = json.loads(run_file.read_text())
-            except (OSError, ValueError):
-                meta = {}
-        chain.append((run_id, meta.get("slug", "-"), state.get("status", "-")))
-        run_id = meta.get("parent_run_id")
+            run_file = Path(state["run_dir"]) / "run.json"
+            meta = {}
+            if run_file.is_file():
+                try:
+                    meta = json.loads(run_file.read_text())
+                except (OSError, ValueError):
+                    meta = {}
+            chain.append((run_id, meta.get("slug", "-"), state.get("status", "-")))
+            run_id = meta.get("parent_run_id")
+    except HostBridgeError as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 2
     for index, (run_id, slug, status) in enumerate(reversed(chain)):
         print(f"{'  ' * index}{run_id[:8]} {slug} [{status}]")
     return 0
@@ -146,23 +175,23 @@ def cmd_lineage(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cybertron v6",
                                      description="查看 v6 run、Intent 覆盖与 Grant。")
-    parser.add_argument("--project", default=".")
+    parser.add_argument("--project", default=None)
     sub = parser.add_subparsers(dest="operation")
 
     runs = sub.add_parser("runs", help="列出所有 v6 run")
-    runs.add_argument("--project", default=None)
+    runs.add_argument("--project", default=argparse.SUPPRESS)
     runs.set_defaults(func=cmd_runs)
     show = sub.add_parser("show", help="查看一个 run")
     show.add_argument("run")
-    show.add_argument("--project", default=None)
+    show.add_argument("--project", default=argparse.SUPPRESS)
     show.set_defaults(func=cmd_show)
     grants = sub.add_parser("grants", help="列出一个 run 的 Grant")
     grants.add_argument("run")
-    grants.add_argument("--project", default=None)
+    grants.add_argument("--project", default=argparse.SUPPRESS)
     grants.set_defaults(func=cmd_grants)
     lineage = sub.add_parser("lineage", help="查看 run 的父链")
     lineage.add_argument("run")
-    lineage.add_argument("--project", default=None)
+    lineage.add_argument("--project", default=argparse.SUPPRESS)
     lineage.set_defaults(func=cmd_lineage)
     return parser
 
@@ -173,8 +202,6 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "func", None):
         parser.print_help()
         return 0
-    if getattr(args, "project", None) is None:
-        args.project = "."
     return args.func(args)
 
 

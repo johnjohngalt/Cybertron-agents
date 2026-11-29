@@ -86,6 +86,38 @@ class ProfilesV6Tests(unittest.TestCase):
             self.assertEqual(result["status"], "fail")
             self.assertIn("Ran 0 tests", result["receipts"][-1]["output"])
 
+    @unittest.skipIf(os.environ.get("CYBERTRON_SANDBOX") == "1",
+                     "nested sandbox-exec is unsupported; run the host toolchain gate separately")
+    def test_bare_stdlib_python_project_detects_python_and_runs_unittest(self):
+        with tempfile.TemporaryDirectory(prefix="cybertron-m2-test-") as directory:
+            project = Path(directory)
+            (project / "src").mkdir()
+            (project / "tests").mkdir()
+            (project / "src" / "text_utils.py").write_text(
+                "def normalize_name(text: str) -> str:\n    return ' '.join(text.split())\n"
+            )
+            (project / "tests" / "test_text_utils.py").write_text(
+                "import unittest\nfrom src.text_utils import normalize_name\n"
+                "class TextTests(unittest.TestCase):\n"
+                "    def test_norm(self):\n"
+                "        self.assertEqual(normalize_name('  a   b '), 'a b')\n"
+            )
+            self.assertEqual(detect_profile(project), "python")
+            result = run_check(project, "test")
+            self.assertEqual(result["status"], "pass", result["receipts"])
+            self.assertIn("Ran 1 test", result["receipts"][-1]["output"])
+
+    def test_doc_only_and_ignored_dir_python_files_do_not_detect_python(self):
+        with tempfile.TemporaryDirectory(prefix="cybertron-m2-test-") as directory:
+            project = Path(directory)
+            (project / "README.md").write_text("# Docs only\n")
+            (project / ".cybertron").mkdir()
+            (project / ".cybertron" / "helper.py").write_text("x = 1\n")
+            (project / ".venv").mkdir()
+            (project / ".venv" / "site.py").write_text("y = 2\n")
+            with self.assertRaises(CheckRejected):
+                detect_profile(project)
+
 
 if __name__ == "__main__":
     unittest.main()
