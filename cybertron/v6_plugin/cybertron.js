@@ -1,15 +1,36 @@
 import { Plugin } from '@opencode/plugin';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules,
+import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules, samePermissionRules,
   outsideProject, toolPath, externalFileState, runIsTerminal, reviewerPathDenied } from './hook_logic.mjs';
 import shellPolicy from './shell_policy.mjs';
 
 const pluginDirectory = path.dirname(fileURLToPath(import.meta.url));
+const ENTRY_ROLES = new Set(['prima', 'thirteenth']);
+function binaryAvailable(command) {
+  if (!command || typeof command !== 'string') return false;
+  if (command.includes('/') || command.includes(path.sep)) {
+    try {
+      accessSync(command, fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const pathEnv = process.env.PATH || '';
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    try {
+      accessSync(path.join(dir, command), fsConstants.X_OK);
+      return true;
+    } catch { /* try next PATH entry */ }
+  }
+  return false;
+}
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const contentDigest = value => createHash('sha256').update(value, 'utf8').digest('hex');
 const globToRegExp = pattern => {
@@ -24,7 +45,8 @@ const globToRegExp = pattern => {
 const shellVerdict = (policy, command) => {
   const match = pattern => globToRegExp(pattern).test(command);
   if ((policy.deny || []).some(match)) return 'deny';
-  if ((policy.allow || []).some(match) || (policy.ask || []).some(match)) return 'allow';
+  if ((policy.ask || []).some(match)) return 'ask';
+  if ((policy.allow || []).some(match)) return 'allow';
   return 'unlisted';
 };
 const noWriteRequested = text =>
@@ -36,7 +58,7 @@ const fullAccessRequested = text =>
 function protectedTarget(target) {
   const parts = target.split(path.sep);
   return parts.some((part, i) => ['.git', '.opencode', 'opencode.jsonc'].includes(part) ||
-    part === '.cybertron' && ['runs', 'templates'].includes(parts[i + 1]) ||
+    part === '.cybertron' && ['runs', 'templates', 'worktrees', 'milestones', 'project.json'].includes(parts[i + 1]) ||
     part === 'cybertron' && parts[i + 1] === 'registry.py');
 }
 
@@ -103,14 +125,15 @@ const nodeInput = {
     write_scope: { type: 'array', items: { type: 'string' } },
     external_scope: { type: 'array', items: { type: 'string' } },
     acceptance: { type: 'array', items: { type: 'string' } },
-    verifiers: { type: 'array', items: { type: 'string', enum: ['scope_guard', 'loop1'] },
-      description: 'Use ["scope_guard"]. Put runnable checks in dedicated verify nodes.' },
+    verifiers: { type: 'array', items: { type: 'string', pattern: '^[a-z][a-z0-9:_-]{0,47}$' },
+      description: 'Include scope_guard. In workspace-write, a task may declare fixed checks such as test or project-defined targets.' },
     satisfies: { type: 'array', items: { type: 'string' },
       description: 'Lowercase IDs of the acceptance criteria this node covers.' },
     requires: { type: 'array', items: { type: 'string' } },
-    check_target: { type: 'string', enum: ['lint', 'build', 'test', 'sim'] },
+    check_target: { type: 'string', pattern: '^[a-z][a-z0-9:_-]{0,47}$',
+      description: 'Only for a fixed verify node or diagnostic reproduction. Omit for implementation, inline checks, review and acceptance.' },
     expected_content: { type: 'string',
-      description: 'Exact requested text of a single file. Include the requested trailing newline, if any.' },
+      description: 'ONLY for a single-file delivery whose exact literal text was explicitly requested by the user (include trailing newline if requested). OMIT for normal code or test implementation nodes.' },
   },
   required: ['node_id', 'kind', 'capability', 'role', 'objective', 'write_scope', 'acceptance', 'verifiers'],
   additionalProperties: false,
@@ -121,14 +144,68 @@ export default Plugin.define({
   async setup(ctx) {
     const project = ctx.location.project.canonical;
     const externalWrites = new Map();
+    const requests = new Map();
+    const interruptionEvents = new AbortController();
     const externalWriteKey = (session, call) => JSON.stringify([session, call]);
     const recordExternalWrite = (write, outcome, detail) =>
       bridge('external_write', project, { ...write.receipt, outcome, detail,
         changed_lines: write.changedLines });
+    const checkpoint = (run_id, session_id, stage, reason, event_id) =>
+      bridge('record_interruption', project, { run_id, session_id, stage, reason, event_id });
+    if (ctx.event?.subscribe) {
+      void (async () => {
+        for await (const event of ctx.event.subscribe({
+          types: ['session.execution.failed', 'session.execution.interrupted'],
+          signal: interruptionEvents.signal,
+        })) {
+          const { sessionID, reason, error } = event.data;
+          const binding = await ctx.storage.get(`child/${sessionID}`);
+          const runID = binding?.run_id || await ctx.storage.get(`run/${sessionID}`);
+          if (!runID) continue;
+          const cause = reason || (error?.status === 408 || error?.status === 504
+            || /timeout|timed out/i.test(error?.message || '') ? 'model response timed out'
+              : error?.type || 'model execution failed');
+          try {
+            await checkpoint(runID, sessionID, 'model', cause, event.id);
+          } catch (failure) {
+            console.warn(`Cybertron: could not record model interruption: ${failure.message}`);
+          }
+        }
+      })().catch(error => {
+        if (!interruptionEvents.signal.aborted)
+          console.warn(`Cybertron: model event stream ended: ${error.message}`);
+      });
+    }
+    const waitForChild = async (runID, waitingOn, stage, signal) => {
+      let abort;
+      try {
+        const waiting = Promise.race(waitingOn.map(async sessionID => {
+          await ctx.session.wait({ sessionID });
+          return sessionID;
+        }));
+        if (!signal) {
+          return await waiting;
+        } else {
+          const stopped = new Promise((_, reject) => {
+            abort = () => reject(signal.reason || new Error('wait interrupted'));
+            signal.addEventListener('abort', abort, { once: true });
+            if (signal.aborted) abort();
+          });
+          return await Promise.race([waiting, stopped]);
+        }
+      } catch (error) {
+        if (runID) await checkpoint(runID, waitingOn.length === 1 ? waitingOn[0] : null,
+          stage, error.name || 'wait interrupted');
+        throw error;
+      } finally {
+        if (abort) signal.removeEventListener('abort', abort);
+      }
+    };
     await ctx.session.hook('prompt', async event => {
       const selected = await ctx.session.get({ sessionID: event.sessionID });
       if (!selected.parentID) {
         const prompt = event.prompt?.text || '';
+        requests.set(event.sessionID, prompt);
         await ctx.storage.set(`full-access-requested/${event.sessionID}`, fullAccessRequested(prompt));
         if (noWriteRequested(prompt)) {
           await ctx.storage.set(`read-only/${event.sessionID}`, true);
@@ -170,8 +247,8 @@ export default Plugin.define({
         tool.execute = async (input, context) => {
           const result = await dispatch(input, context);
           if (context.agent !== 'prima' || !childSession(result)) return result;
-          return { ...result, content: 'Cybertron native child dispatched. Call cy_state(wait=true) '
-            + 'to wait and settle it, then continue with the returned next_actions.' };
+          return { ...result, content: 'Cybertron native child dispatched in the background. '
+            + 'Dispatch any other ready independent nodes before calling cy_state(wait=true) to settle.' };
         };
       });
       editor.add({
@@ -189,7 +266,7 @@ export default Plugin.define({
           write_scope: { type: 'array', items: { type: 'string' } },
           test_scope: { type: 'array', items: { type: 'string' } },
           skip: { type: 'array', items: { type: 'string' } },
-          request_class: { type: 'string' },
+          request_class: { type: 'string', description: 'Optional metadata. Omit unless a registered request class is known, for example bug-fix.' },
           new_run: { type: 'boolean' },
           change_reason: { type: 'string' },
           seed_from_run_id: { type: 'string' },
@@ -201,7 +278,8 @@ export default Plugin.define({
             source: { type: 'string' },
             done: { type: 'array', minItems: 1, items: { type: 'object', properties: {
             id: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,31}$' }, criterion: { type: 'string' },
-              evidence: { type: 'string', enum: ['artifact', 'test', 'review', 'receipt'] },
+              evidence: { type: 'string', enum: ['artifact', 'test', 'review', 'receipt'],
+                description: 'Use artifact ONLY for files actually written by a writing node; use review or receipt for read-only/unchanged checks (for example keeping tests untouched).' },
             }, required: ['id', 'criterion'], additionalProperties: false } },
             non_goals: { type: 'array', items: { type: 'string' } },
             forbidden_capabilities: { type: 'array', items: { type: 'string' } },
@@ -284,7 +362,9 @@ export default Plugin.define({
             change_reason: input.change_reason || pendingSupersede?.change_reason || '',
             seed_from_run_id: input.seed_from_run_id, access_mode,
             session_title: session?.title || input.objective || '', slug: input.slug || '',
-            host_session_id: entry, host: 'opencode', planned_verification: true, gates: input.gates,
+            host_session_id: entry, host: 'opencode',
+            planned_verification: access_mode !== 'workspace-write',
+            adaptive_verification: access_mode === 'workspace-write', gates: input.gates,
           }, context.signal);
           if ((supersede || !run_id) && access_mode === 'danger-full-access') {
             await bridge('ask', project, { run_id: result.run_id,
@@ -309,15 +389,18 @@ export default Plugin.define({
         },
       });
       editor.add({
-        name: 'cy_state', description: 'Read the v6 run; wait for the native child to finish before settling the node.',
+        name: 'cy_state', description: 'Read the run, ready cards, and recorded evidence. With wait=true, settle native children and run pending fixed checks. Fix failed inputs before checking again. The kernel reuses receipts for identical inputs.',
         input: { type: 'object', properties: {
           wait: { type: 'boolean' },
+          retry_checks: { type: 'boolean' },
         }, additionalProperties: false },
         execute: async (input, context) => {
           if (!['prima', 'thirteenth'].includes(context.agent))
             throw new Error('Only prima may settle and thirteenth may read the run state');
           if (context.agent === 'thirteenth' && input.wait)
             throw new Error('The planner may read the run but prima owns wait/settle');
+          if (input.retry_checks && !input.wait)
+            throw new Error('Retrying fixed checks requires wait=true');
           const session = await ctx.session.get({ sessionID: context.sessionID });
           const handoff = session?.parentID && await ctx.storage.get(`planning-request/${session.parentID}`);
           let run_id = handoff?.run_id || await ctx.storage.get(`run/${context.sessionID}`);
@@ -327,7 +410,7 @@ export default Plugin.define({
               if (!input.wait)
                 return { content: JSON.stringify({ status: 'planning',
                   next_actions: [{ tool: 'cy_state', arguments: { wait: true } }] }) };
-              await ctx.session.wait({ sessionID: planner });
+              await waitForChild(run_id, [planner], 'planning', context.signal);
               await ctx.storage.remove(`planning-child/${context.sessionID}`);
               await ctx.storage.remove(`planning-request/${context.sessionID}`);
               run_id = await ctx.storage.get(`run/${context.sessionID}`);
@@ -337,21 +420,35 @@ export default Plugin.define({
             next_actions: [{ tool: 'subagent', agent: 'thirteenth', reason: 'plan the request' }] }) };
           let state = await bridge('state', project, { run_id }, context.signal);
           await ctx.storage.set(`access/${context.sessionID}`, state.access_mode);
+          const verifyPending = current => {
+            const activeWriter = current.nodes.some(node => node.status === 'running' &&
+              (node.write_scope.length || node.external_scope.length));
+            if (!current.pending_checks?.length || activeWriter) return current;
+            return bridge('state', project, {
+              run_id, verify_pending: true, retry_checks: input.retry_checks === true,
+            });
+          };
           if (input.wait && (state.status === 'running' ||
               (state.active_dispatches || []).length > 0)) {
-            for (const active of state.active_dispatches || []) {
-              if (!active.child_session_id) continue;
-              await ctx.session.wait({ sessionID: active.child_session_id });
+            while (state.active_dispatches?.length) {
+              const waiting = state.active_dispatches.filter(active => active.child_session_id);
+              if (!waiting.length) break;
+              const sessionID = await waitForChild(run_id,
+                waiting.map(active => active.child_session_id), 'wait', context.signal);
+              const active = waiting.find(entry => entry.child_session_id === sessionID);
               const dispatch = await ctx.storage.get(`dispatch/${active.call_id}`);
               if (!dispatch) throw new Error('Missing bound native dispatch receipt');
               const child_error = Boolean(await ctx.storage.get(
                 `tool_error/${active.child_session_id}`));
               state = await bridge('finish', project,
                 { run_id, token: dispatch.token, call_id: active.call_id,
-                  child_session_id: active.child_session_id, child_error }, context.signal);
+                  child_session_id: active.child_session_id, child_error });
               await ctx.storage.remove(`tool_error/${active.child_session_id}`);
+              if (state.active_dispatches.length) state = await verifyPending(state);
+              if (state.ready_nodes?.length) break;
             }
           }
+          if (input.wait) state = await verifyPending(state);
           return { content: JSON.stringify(state) };
         },
       });
@@ -503,16 +600,49 @@ export default Plugin.define({
         },
       });
       editor.add({
-        name: 'cy_check', description: 'Run a fixed lint, build, test, or Renode simulation target in an isolated project copy and return tool receipts.',
+        name: 'cy_shell',
+        description: 'Run role-approved software commands in a disposable project copy. Each command is an argv array. Commands share build, dist, and target directories for this call. Returns sandbox output and receipts.',
         input: { type: 'object', properties: {
-          target: { type: 'string', enum: ['lint', 'build', 'test', 'sim'] },
+          commands: { type: 'array', minItems: 1, maxItems: 4,
+            items: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string' } } },
+          cwd: { type: 'string', description: 'Project-relative working directory. Defaults to the project root.' },
+        }, required: ['commands'], additionalProperties: false },
+        execute: async (input, context) => {
+          const binding = await ctx.storage.get(`child/${context.sessionID}`);
+          if (!shellPolicy.fencedShellCommands[context.agent] ||
+              binding?.access_mode !== 'workspace-write' || binding.check_target ||
+              !['task', 'review'].includes(binding.kind) ||
+              !await ctx.storage.get(`bound/${context.sessionID}`))
+            throw new Error('cy_shell requires an allowed role and a verified project child');
+          await ctx.permission.assert({
+            sessionID: context.sessionID,
+            source: { type: 'tool', messageID: context.messageID, id: context.id },
+            action: 'cy_shell', resources: input.commands.map(argv => argv[0]),
+          });
+          const result = await bridge('fenced_shell', project, {
+            run_id: binding.run_id, call_id: binding.call_id, child_session_id: context.sessionID,
+            role: context.agent, commands: input.commands, cwd: input.cwd,
+          }, context.signal);
+          return { content: JSON.stringify(result) };
+        },
+      });
+      editor.add({
+        name: 'cy_check', description: 'Run a fixed lint, build, test, simulation, or project-configured check target in an isolated project copy and return tool receipts.',
+        input: { type: 'object', properties: {
+          target: { type: 'string', pattern: '^[a-z][a-z0-9:_-]{0,47}$' },
           run_id: { type: 'string' },
           node_id: { type: 'string' },
         }, required: ['target'], additionalProperties: false },
         execute: async (input, context) => {
           const targets = { 'micronus-prime': ['lint'], alchemist: ['test', 'sim'],
             'quintus-prime': ['test', 'sim'], 'nexus-prime': ['build'] };
-          if (!targets[context.agent]?.includes(input.target))
+          const prefix = String(input.target || '').split(':')[0];
+          const customAllowed = (
+            (context.agent === 'micronus-prime' && ['lint', 'typecheck', 'fmt', 'format', 'static'].includes(prefix)) ||
+            (context.agent === 'nexus-prime' && ['build', 'compile', 'bundle', 'package'].includes(prefix)) ||
+            (context.agent === 'alchemist' && !['lint', 'typecheck', 'fmt', 'format', 'static', 'build', 'compile', 'bundle', 'package'].includes(prefix))
+          );
+          if (!targets[context.agent]?.includes(input.target) && !customAllowed)
             throw new Error(`This role cannot run cy_check target ${input.target}`);
           const binding = await ctx.storage.get(`child/${context.sessionID}`);
           if (!binding || !await ctx.storage.get(`bound/${context.sessionID}`) ||
@@ -524,7 +654,67 @@ export default Plugin.define({
             node_id: binding.node_id, child_session_id: context.sessionID,
           }, context.signal);
           return { content: JSON.stringify({ target: result.target, status: result.status,
-            receipts: result.receipts, diagnostic: result.diagnostic }) };
+            receipts: result.receipts, diagnostic: result.diagnostic,
+            reused: result.reused, check_id: result.check_id }) };
+        },
+      });
+      editor.add({
+        name: 'cy_worktree_merge',
+        description: 'Open an MR/PR approval card for a completed parallel worktree branch. Approved merges the branch into the current branch and cleans up the worktree; declined keeps the branch intact for manual merge.',
+        input: { type: 'object', properties: {
+          run_id: { type: 'string' },
+          node_id: { type: 'string' },
+        }, required: ['node_id'], additionalProperties: false },
+        execute: async (input, context) => {
+          if (context.agent !== 'prima') throw new Error('Only prima may request worktree merge approval');
+          const run_id = input.run_id || await ctx.storage.get(`run/${context.sessionID}`);
+          if (!run_id) throw new Error('No v6 run in this session');
+          const state = await bridge('state', project, { run_id }, context.signal);
+          const mr = (state.pending_merges || []).find(item => item.node_id === input.node_id);
+          if (!mr) throw new Error(`No pending merge request for node ${input.node_id}`);
+          let decision = 'merge';
+          try {
+            await ctx.permission.assert({
+              sessionID: context.sessionID, agent: context.agent,
+              source: { type: 'tool', messageID: context.messageID, id: context.id },
+              action: 'cy_worktree_merge_decision', resources: [mr.branch],
+              metadata: {
+                kind: 'merge_request', run_id, node_id: mr.node_id,
+                branch: mr.branch, base_branch: mr.base_branch,
+                commit_sha: mr.commit_sha, changed_paths: mr.changed_paths,
+                diff_stat: mr.diff_stat,
+              },
+            });
+          } catch {
+            decision = 'keep_branch';
+          }
+          const result = await bridge('worktree_merge', project, {
+            run_id, node_id: mr.node_id, decision, via: 'opencode.permission',
+          }, context.signal);
+          return { content: JSON.stringify(result) };
+        },
+      });
+      editor.add({
+        name: 'cy_milestone',
+        description: 'Manage multi-run milestones and prepare or record approved vector-prime Git checkpoints.',
+        input: { type: 'object', properties: {
+          action: { type: 'string', enum: ['create', 'list', 'status', 'attach_run', 'prepare_checkpoint', 'record_checkpoint'] },
+          milestone_id: { type: 'string' },
+          title: { type: 'string' },
+          goal: { type: 'string' },
+          stages: { type: 'array', items: { type: 'object' } },
+          stage_id: { type: 'string' },
+          run_id: { type: 'string' },
+          status: { type: 'string', enum: ['created', 'skipped', 'rejected'] },
+          commit_sha: { type: 'string' },
+          tag: { type: 'string' },
+          checkpoint_run_id: { type: 'string' },
+        }, required: ['action'], additionalProperties: false },
+        execute: async (input, context) => {
+          if (!['prima', 'thirteenth'].includes(context.agent))
+            throw new Error('Only prima and thirteenth may manage milestones');
+          const result = await bridge('milestone', project, input, context.signal);
+          return { content: JSON.stringify(result) };
         },
       });
       editor.add({
@@ -556,6 +746,7 @@ export default Plugin.define({
             throw new Error('cy_delete needs a verified node binding');
           const result = await bridge('delete_path', project, {
             run_id: binding.run_id, node_id: binding.node_id, path: input.path,
+            call_id: binding.call_id,
           }, context.signal);
           if (result.status === 'needs_grant')
             throw new Error('Cybertron: dangerous.confirm grant required; call cy_escalate(kind=dangerous.confirm, node_id=...) then cy_ask');
@@ -586,11 +777,24 @@ export default Plugin.define({
     });
     await ctx.tool.hook('execute.before', async event => {
       const childBinding = await ctx.storage.get(`child/${event.sessionID}`);
+      const actorRole = event.agent || (await ctx.session.get({ sessionID: event.sessionID }))?.agent;
+      if (shellPolicy.cybertronRoles.includes(actorRole) && !ENTRY_ROLES.has(actorRole) && !childBinding) {
+        throw new Error(`Cybertron: ${actorRole} cannot run directly without a Prima dispatch; switch to prima or thirteenth`);
+      }
       const boundRun = childBinding?.run_id || await ctx.storage.get(`run/${event.sessionID}`);
       const boundAccess = await ctx.storage.get(`access/${event.sessionID}`)
         || childBinding?.access_mode;
+      const rawWritePath = event.input?.path ?? event.input?.filePath;
+      let boundBase = childBinding?.worktree_path || project;
+      if (childBinding?.worktree_path && typeof rawWritePath === 'string' && !path.isAbsolute(rawWritePath)) {
+        const relWt = path.relative(project, childBinding.worktree_path).split(path.sep).join('/');
+        const normalizedRaw = rawWritePath.replace(/\\/g, '/').replace(/^\.\//, '');
+        if (relWt && (normalizedRaw === relWt || normalizedRaw.startsWith(relWt + '/'))) {
+          boundBase = project;
+        }
+      }
       const writeTarget = ['write', 'edit'].includes(event.tool)
-        ? toolPath(project, event.input?.path ?? event.input?.filePath) : null;
+        ? toolPath(boundBase, rawWritePath) : null;
       if (writeTarget && shellPolicy.cybertronRoles.includes(event.agent)) {
         if (boundAccess === 'read-only') throw new Error('This run is read-only');
         if (existsSync(writeTarget) && lstatSync(writeTarget).nlink > 1 &&
@@ -599,10 +803,22 @@ export default Plugin.define({
         while (!existsSync(ancestor) && path.dirname(ancestor) !== ancestor)
           ancestor = path.dirname(ancestor);
         const canonical = path.join(realpathSync(ancestor), path.relative(ancestor, writeTarget));
-        if (protectedTarget(writeTarget) || protectedTarget(canonical))
+        const targetCheck = childBinding?.worktree_path
+          ? path.relative(childBinding.worktree_path, writeTarget)
+          : writeTarget;
+        const canonicalCheck = childBinding?.worktree_path
+          ? path.relative(childBinding.worktree_path, canonical)
+          : canonical;
+        if (protectedTarget(targetCheck) || protectedTarget(canonicalCheck))
           throw new Error('Cybertron configuration and run state are protected');
         if (childBinding && canonical !== writeTarget)
           throw new Error('Cybertron write target must use its canonical path');
+        if (childBinding?.worktree_path) {
+          if (outsideProject(childBinding.worktree_path, canonical))
+            throw new Error('Cybertron: worktree child must write inside its isolated worktree');
+          if (event.input && typeof event.input.path === 'string') event.input.path = canonical;
+          if (event.input && typeof event.input.filePath === 'string') event.input.filePath = canonical;
+        }
       }
       if (event.tool === 'write' && writeTarget && childBinding?.external_scope.length && outsideProject(project, writeTarget)) {
         if (typeof ctx.permission?.hook !== 'function' || !event.id ||
@@ -641,6 +857,7 @@ export default Plugin.define({
           const gate = await bridge('gate_tool', project, {
             run_id: boundRun, node_id: dispatch.node_id,
             tool: event.tool, input: event.input,
+            call_id: childBinding?.call_id,
           }, event.signal);
           if (gate.action === 'needs_grant')
             throw new Error(`Cybertron: grant required (${gate.kinds.join(', ')}) for node ${gate.node_id}; call cy_escalate, then cy_ask`);
@@ -661,16 +878,20 @@ export default Plugin.define({
         }
       }
       if (['read', 'glob', 'grep'].includes(event.tool) &&
-          ['micronus-prime', 'liege-maximo'].includes(event.agent)) {
-        const raw = event.input?.filePath ?? event.input?.path ?? event.input?.file
-          ?? event.input?.pattern;
-        const values = Array.isArray(raw) ? raw : [raw];
-        for (const value of values)
-          if (reviewerPathDenied(value))
-            throw new Error(`Cybertron: reviewer cannot read sensitive path: ${value}`);
+          shellPolicy.cybertronRoles.includes(actorRole)) {
+        const candidates = [
+          event.input?.filePath, event.input?.path, event.input?.file,
+          event.input?.pattern, event.input?.dir, event.input?.include, event.input?.glob,
+        ];
+        for (const raw of candidates) {
+          const values = Array.isArray(raw) ? raw : [raw];
+          for (const value of values)
+            if (reviewerPathDenied(value))
+              throw new Error(`Cybertron: ${actorRole} cannot read sensitive path: ${value}`);
+        }
       }
       if (event.tool === 'shell' || event.tool === 'bash') {
-        const role = event.agent;
+        const role = event.agent || (await ctx.session.get({ sessionID: event.sessionID }))?.agent;
         const policy = shellPolicy.roles?.[role];
         if (!policy) {
           if ((shellPolicy.cybertronRoles || []).includes(role))
@@ -694,6 +915,8 @@ export default Plugin.define({
           await ctx.storage.set(`tool_error/${event.sessionID}`, true);
           throw new Error(`Cybertron: shell command is not allow-listed for ${role}: ${command}`);
         }
+        if (verdict === 'allow' && shellPolicy.fencedShellCommands[role])
+          throw new Error('Cybertron: use cy_shell for software commands in a verified project node');
         return;
       }
       if (event.tool !== 'subagent') return;
@@ -734,8 +957,15 @@ export default Plugin.define({
           (await bridge('state', project, { run_id }, event.signal)).access_mode !== 'read-only')
         throw new Error('A writing run cannot dispatch during a read-only turn');
       const { nodeID, role, callID, card } = nativeDispatch(event);
-      const result = await bridge('before', project,
-        { run_id, node_id: nodeID, role, card, call_id: callID });
+      const args = { run_id, node_id: nodeID, role, card, call_id: callID };
+      let result = await bridge('before', project, args);
+      // The previous background child binds its scope before its first model call.
+      // A parallel writer waits for that binding, not for its peer to finish.
+      const deadline = Date.now() + 5000;
+      while (result.deferred === 'writer_binding' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        result = await bridge('before', project, args);
+      }
       if (result.rejected) {
         if (result.needs_grant) {
           throw new Error(`Cybertron: grant required for ${result.node_id}: ${result.needs_grant.join(', ')}; call cy_escalate, then cy_ask for human approval`);
@@ -747,7 +977,10 @@ export default Plugin.define({
         kind: result.kind, check_target: result.check_target,
         planned_verification: result.planned_verification,
         external_scope: result.external_scope || [],
+        requires: result.requires || [],
         access_mode: result.access_mode || 'workspace-write',
+        worktree_path: result.worktree_path || null,
+        worktree_branch: result.worktree_branch || null,
         started_ms: Date.now(), parent_session_id: event.sessionID });
     });
     await ctx.tool.hook('execute.after', async event => {
@@ -832,7 +1065,10 @@ export default Plugin.define({
           kind: started.kind, check_target: started.check_target,
           planned_verification: started.planned_verification,
           write_scope: started.write_scope, external_scope: started.external_scope || [],
+          requires: started.requires || [],
           access_mode: started.access_mode || 'workspace-write',
+          worktree_path: started.worktree_path || null,
+          worktree_branch: started.worktree_branch || null,
           parent_session_id: started.parent_session_id,
         });
         await ctx.storage.set(`access/${child_session_id}`,
@@ -916,14 +1152,41 @@ export default Plugin.define({
         const handoff = session.parentID && await ctx.storage.get(`planning-request/${session.parentID}`);
         if (session.parentID && !handoff) throw new Error('Planner has no active handoff from prima');
         for (const tool of ['cy_ask', 'cy_runs', 'cy_resume', 'cy_escalate', 'cy_new_run',
-          'cy_metrics', 'cy_check', 'cy_verify', 'cy_review_reject', 'subagent']) delete event.tools[tool];
+          'cy_worktree_merge', 'cy_metrics', 'cy_check', 'cy_shell', 'cy_verify', 'cy_review_reject', 'subagent']) delete event.tools[tool];
+        const original = session.parentID && requests.get(session.parentID);
         event.system.push({ type: 'text', text: handoff?.run_id
           ? `Cybertron replanning: call cy_state for run ${handoff.run_id} revision ${handoff.plan_revision}. Use cy_plan with operation {op: "revise", op_id, plan_revision, reason, nodes, retry_nodes}. Supply only changed/new nodes. Keep the goal, acceptance criteria, and authorized scopes. Preserve unrelated receipts. Retry failed checks after fixing their inputs.`
-          : 'Cybertron planning: submit clear requests directly. Ask a native question only for a consequential ambiguity. For one exact Markdown document use alpha-trion, kind task, capability doc.write, verifiers ["scope_guard"], expected_content, and one artifact criterion bound by the node satisfies array. For business source use solus-prime and code.write. For required tests, use cy_capabilities to find an available verify target, then bind it to the criterion and producer dependencies. Submit explicit nodes with narrow scopes. Prima takes over in this session.' });
+          : 'Cybertron planning: submit clear requests directly. Ask a native question only for a consequential ambiguity. For one exact Markdown document use alpha-trion, kind task, capability doc.write, verifiers ["scope_guard"], expected_content, and one artifact criterion bound by satisfies. For a clear one-file fix with existing regression tests, use template {type:"bug_fix", objective, write_scope:[exact file]} and satisfies {fix:[artifact and test criterion IDs]}. It produces one solus-prime task and runs the fixed test in the kernel. Omit review, accept, and diagnose for that case unless the user explicitly requests an independent judgment or has a concrete diagnostic need. Use forbidden_paths to protect tests from edits; a forbidden test.write capability would also forbid running the fixed test. For known cross-module or high-risk changes, plan disjoint implementations with only actual dependencies, a review.l2 node covering every affected producer, and an accept node depending on that reviewer. Attach routine tests to the implementations with verifiers ["scope_guard", "test"] and bind test criteria there. The kernel executes the test once for shared inputs and supplies its receipt to both judgment roles. Omit fixed verify nodes for routine tests. Supply kind on every explicit node. Submit narrow scopes. Prima takes over in this session.' });
+        if (original && !handoff?.run_id) event.system.push({ type: 'text', text:
+          'Original user request, which takes precedence over assumptions in the handoff: ' + JSON.stringify(original) });
+        const knowledgeDir = path.join(project, '.cybertron', 'knowledge');
+        const knowledgeIndex = path.join(knowledgeDir, 'index.md');
+        if (!handoff?.run_id && existsSync(knowledgeDir) && !lstatSync(knowledgeDir).isSymbolicLink()) {
+          let excerpt = '';
+          if (existsSync(knowledgeIndex) && !lstatSync(knowledgeIndex).isSymbolicLink()) {
+            try { excerpt = readFileSync(knowledgeIndex, 'utf8').slice(0, 2000).trim(); } catch { /* ignore */ }
+          }
+          if (excerpt) {
+            event.system.push({ type: 'text', text:
+              `Cybertron cross-run architecture memory (.cybertron/knowledge/index.md):\n${excerpt}` });
+          } else {
+            event.system.push({ type: 'text', text:
+              'Cybertron cross-run architecture memory exists under .cybertron/knowledge/. Inspect relevant docs before decomposing large multi-module plans.' });
+          }
+        }
         return;
       }
       if (event.agent !== 'prima') {
         const parentRun = session.parentID && await ctx.storage.get(`run/${session.parentID}`);
+        if (!parentRun) {
+          for (const name of Object.keys(event.tools || {})) delete event.tools[name];
+          event.system.push({
+            type: 'text',
+            text: `Cybertron: 角色 "${event.agent}" 只能由 prima 在受控任务图中派发，不支持直接调用。请不要执行任务，请直接告知用户切回默认入口 prima（或按 Shift+Tab 切到 thirteenth 规划）。`,
+          });
+          return;
+        }
+        let allowFencedShell = false;
         if (parentRun) {
           let binding;
           for (let attempt = 0; attempt < 100; attempt++) {
@@ -937,10 +1200,12 @@ export default Plugin.define({
           }
           if (!await ctx.storage.get(`bound/${event.sessionID}`)) {
             const permissions = childPermissionRules({
+              project,
               accessMode: binding.access_mode === 'danger-full-access' && !binding.write_scope.length
                 ? 'read-only' : binding.access_mode,
               writeScope: binding.write_scope,
               externalScope: binding.external_scope,
+              worktreePath: binding.worktree_path,
             });
             if (event.agent === 'vector-prime' && binding.access_mode !== 'read-only') {
               for (const effect of ['allow', 'ask', 'deny'])
@@ -951,10 +1216,15 @@ export default Plugin.define({
                 permissions.push({ action: 'shell', resource, effect: 'allow' });
               for (const resource of shellPolicy.roles[event.agent].deny)
                 permissions.push({ action: 'shell', resource, effect: 'deny' });
+            } else if (event.agent === 'nexus-prime' && binding.access_mode !== 'read-only' &&
+                (binding.requires || []).some(kind => ['pkg.install', 'device', 'deploy'].includes(kind))) {
+              for (const effect of ['ask', 'deny'])
+                for (const resource of shellPolicy.roles[event.agent][effect] || [])
+                  permissions.push({ action: 'shell', resource, effect });
             }
             await ctx.session.update({ sessionID: event.sessionID, permissions });
             const updated = await ctx.session.get({ sessionID: event.sessionID });
-            if (JSON.stringify(updated.permissions) !== JSON.stringify(permissions))
+            if (!samePermissionRules(updated.permissions, permissions))
               throw new Error('Native child permission binding was not persisted');
             const dispatch = await ctx.storage.get(`dispatch/${binding.call_id}`);
             if (!dispatch || dispatch.run_id !== binding.run_id)
@@ -965,11 +1235,33 @@ export default Plugin.define({
               external_scope: binding.external_scope || [] });
             await ctx.storage.set(`bound/${event.sessionID}`, true);
           }
+          const commands = shellPolicy.fencedShellCommands[event.agent];
+          const availableCommands = commands ? commands.filter(argv => binaryAvailable(argv[0])) : [];
+          allowFencedShell = Boolean(availableCommands.length && binding.access_mode === 'workspace-write' &&
+            !binding.check_target && ['task', 'review'].includes(binding.kind));
+          const allowGrantedAskShell = event.agent === 'nexus-prime' && binding.access_mode !== 'read-only' &&
+            (binding.requires || []).some(kind => ['pkg.install', 'device', 'deploy'].includes(kind));
+          if (commands) {
+            if (!allowGrantedAskShell) delete event.tools.shell;
+            delete event.tools.bash;
+          }
+          if (allowFencedShell) event.system.push({ type: 'text', text:
+            'Use cy_shell for this node. Allowed argv prefixes: ' + JSON.stringify(availableCommands) });
+          if (binding.worktree_path) {
+            event.system.push({ type: 'text', text:
+              `Cybertron isolated worktree: work exclusively inside ${binding.worktree_path} (branch ${binding.worktree_branch}). Use paths inside this worktree directory when reading or editing your write_scope. For cy_shell, cwd is already rooted at the worktree — pass "." or omit cwd.` });
+          }
           if (binding.check_target) {
             event.system.push({ type: 'text', text: `This node requires cy_check with target "${binding.check_target}". Run that tool once now and return its real receipt to Prima.` });
           } else if (binding.planned_verification && binding.kind === 'review') {
             for (const tool of ['cy_check', 'shell', 'bash']) delete event.tools[tool];
-            event.system.push({ type: 'text', text: 'Review this node using the supplied diff and permitted read-only tools. Read the relevant project files, then report findings. Executable checks belong to separate bound verify nodes.' });
+            event.system.push({ type: 'text', text: 'Review the supplied diff and existing fixed-check receipts. Read the relevant project files with permitted read-only tools, then report findings.' });
+            const state = await bridge('state', project, { run_id: binding.run_id });
+            event.system.push({ type: 'text', text: JSON.stringify({
+              scope: state.verification_scope, diffs: state.planning_context.diffs,
+              checks: state.planning_context.checks.map(({ node_id, gate, status, receipt }) =>
+                ({ node_id, gate, status, receipt })),
+            }) });
           } else if (binding.kind === 'verify' && event.agent === 'megatronus') {
             const state = await bridge('state', project, { run_id: binding.run_id });
             const receipts = state.planning_context.checks.map(check => ({
@@ -980,12 +1272,16 @@ export default Plugin.define({
               + 'then call cy_verify with passed and findings. The kernel already verified the binding and hashes. '
               + 'Use the received evidence, without searching ledger files. '
               + JSON.stringify({ run_id: state.run_id, revision: state.plan_revision,
-                criteria: state.intent_coverage, gates: state.passed_gates, receipts }) });
+                criteria: state.intent_coverage, gates: state.passed_gates, receipts,
+                reviews: state.planning_context.receipts.filter(result => result.review_reads)
+                  .map(({ node_id, review_reads, evidence }) => ({ node_id, review_reads, evidence })) }) });
           }
         }
         delete event.tools.cy_state;
         delete event.tools.cy_runs;
         delete event.tools.cy_resume;
+        delete event.tools.cy_worktree_merge;
+        delete event.tools.cy_milestone;
         delete event.tools.cy_capabilities;
         delete event.tools.cy_plan;
         delete event.tools.cy_ask;
@@ -993,6 +1289,7 @@ export default Plugin.define({
         delete event.tools.cy_templates;
         delete event.tools.cy_metrics;
         delete event.tools.subagent;
+        if (!allowFencedShell) delete event.tools.cy_shell;
         if (event.agent !== 'liege-maximo') delete event.tools.cy_review_reject;
         if (!['quintus-prime', 'micronus-prime', 'nexus-prime', 'alchemist'].includes(event.agent))
           delete event.tools.cy_check;
@@ -1019,8 +1316,10 @@ export default Plugin.define({
       }
       delete event.tools.cy_verify;
       delete event.tools.cy_check;
+      delete event.tools.cy_shell;
       event.system.push({ type: 'text', text:
-        'Cybertron dispatcher: call cy_state first to discover a same-session plan. In another session, use cy_runs and cy_resume if the user wants to continue a persisted run. For a new request dispatch thirteenth. Call cy_state(wait=true) after every native dispatch even if the tool says it is running in the background. Follow next_actions and use the exact kernel card. Pass verify targets to their registered roles and give megatronus the acceptance criteria and the existing receipts. When next_actions names thirteenth, hand over the existing run ID, revision, failure diagnostics and receipts, then wait for the revised plan. Keep working until the ledger completes, a human decision is required, or the ledger identifies a blocker you cannot resolve.' });
+        'Cybertron dispatcher: call cy_state first to discover a same-session plan. In another session, use cy_runs and cy_resume if the user wants to continue a persisted run. For a new request send the original user request to thirteenth. A clear one-file fix with existing tests should have one implementation node and a kernel-run test. Let the plan and actual risk determine additional review or acceptance. Follow next_actions and use each exact kernel card. Dispatch all ready independent nodes in the background before waiting with cy_state(wait=true). After a failed check keep dispatching unrelated ready nodes. When next_actions names thirteenth, give it the existing run ID, revision and failure evidence for a local revision. Pass existing kernel evidence to review and acceptance. Continue until the ledger completes, the user must decide, or the ledger identifies an unresolved blocker.' });
     });
+    return () => interruptionEvents.abort();
   },
 });

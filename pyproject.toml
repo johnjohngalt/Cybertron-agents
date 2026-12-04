@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cybertron-agents"
-version = "0.9.0"
+version = "0.11.2"
 description = "Install the 13 Cybertron Primes agents and the /cybertron command into OpenCode"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -32,6 +32,7 @@ cybertron = [
     "payload/cybertron-runtime/cybertron/*.py",
     "payload/dsh-adapter/*.json",
     "payload/dsh-adapter/*.js",
+    "payload/dsh-adapter/*.mjs",
     "payload/dsh-adapter/*.yml",
     "payload/dsh-adapter/*.svg",
     "payload/dsh-adapter/locale/*.json",

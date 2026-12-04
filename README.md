@@ -4,7 +4,7 @@
 
 ![Cybertron Agents — Multi-Agent Framework for Intelligent Tasks](assets/cybertron-banner.jpg)
 
-[![Release](https://img.shields.io/badge/release-v0.9.0-8b8cff?style=for-the-badge)](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.9.0)
+[![Release](https://img.shields.io/badge/release-v0.11.2-8b8cff?style=for-the-badge)](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.11.2)
 [![CI](https://img.shields.io/github/actions/workflow/status/zhiwenC125/Cybertron-agents/verify.yml?branch=main&style=for-the-badge&label=verify)](https://github.com/zhiwenC125/Cybertron-agents/actions/workflows/verify.yml)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-73f8ff?style=for-the-badge)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-f67adf?style=for-the-badge)](LICENSE)
@@ -26,16 +26,16 @@
 ### npm · 不需要全局 `cybertron` 命令
 
 ```bash
-npx -y cybertron-agents@0.9.0 init --dry-run
-npx -y cybertron-agents@0.9.0 init --apply
-npx -y cybertron-agents@0.9.0 models setup
-npx -y cybertron-agents@0.9.0 doctor --global
+npx -y cybertron-agents@0.11.2 init --dry-run
+npx -y cybertron-agents@0.11.2 init --apply
+npx -y cybertron-agents@0.11.2 models setup
+npx -y cybertron-agents@0.11.2 doctor --global
 ```
 
 npx 只运行一次，不会留下全局 `cybertron` 命令；后续命令继续带 npx 即可。若希望直接使用 `cybertron`：
 
 ```bash
-npm install -g cybertron-agents@0.9.0
+npm install -g cybertron-agents@0.11.2
 cybertron --version
 ```
 
@@ -44,7 +44,7 @@ cybertron --version
 ### pipx · Python 隔离安装
 
 ```bash
-pipx install cybertron-agents==0.9.0
+pipx install cybertron-agents==0.11.2
 pipx ensurepath
 # 重新打开终端后继续
 cybertron init --apply
@@ -57,7 +57,7 @@ cybertron doctor --global
 ### GitHub Release · 可先审阅安装脚本
 
 ```bash
-curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.9.0/install.sh -o install.sh
+curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.11.2/install.sh -o install.sh
 bash install.sh --dry-run
 bash install.sh --apply
 ```
@@ -98,12 +98,12 @@ flowchart TD
     V -->|证据推翻计划| T
 ```
 
-明确的单文件任务可以用内容和哈希验收。软件缺陷可以用真实回归测试验收。现有结果仍有效时，同一 run 重规划会复用它们。静态检查、深度审查、测试和构建按风险及交付要求选择。[当前架构](design/cybertron_13_primes_architecture.md) · [0.9.0 验收回执](docs/testing/harness-loop-release-validation.json)
+有回归测试的明确单文件修复默认使用一个实现节点，内核运行固定检查并保存回执。跨模块风险按整个任务的实际改动计算，独立节点可以并行。检查失败时，依赖该检查的工作等待修复，其余节点可继续。项目内写入任务在 `.cybertron/runs/<运行目录>/plan.md` 显示计划、状态和回执位置。[当前架构](design/cybertron_13_primes_architecture.md) · [试用用例](docs/testing/opencode-acceptance.md)
 
 ## 🪐 两个宿主
 
 - **OpenCode V2**：主集成路径。十三角色由 [`cybertron/registry.py`](cybertron/registry.py) 定义，配置由导出器生成；原生子代理卡片、权限、运行账本和工具回执共同构成执行证据。
-- **DeepSeek Harness**：随包分发的实验性 `Cybertron` preset。可用安装入口的 `dsh path` 找到 bundle（npm：`npx -y cybertron-agents@0.9.0 dsh path`；pipx：`cybertron dsh path`；Shell：`"${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/cybertron" dsh path`）；preset 名称为 `Cybertron`；目前是单一 `prima` persona 与 `cy_*` 工具，尚未提供与 OpenCode 相同的十三角色子会话写范围绑定。[查看限制 →](cybertron/dsh_adapter/docs/DETAIL.md)
+- **DeepSeek Harness**：随包分发的 `Cybertron` preset（单一预设动态调度 13 天尊、全量 17 个 `cy_*` 工具、并行 Worktree 隔离、Cordis 守卫与原生审批卡）。建议使用持久安装入口的 `dsh path` 挂载到 DSH：`pipx install cybertron-agents==0.11.2` 或 `npm install -g cybertron-agents@0.11.2` 后执行 `dsh plugin --profile desktop add "$(cybertron dsh path)"`（Shell 安装入口使用 `"${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/cybertron" dsh path`），重启 DSH 后选择 `Cybertron` 预设即可。[查看详情 →](cybertron/dsh_adapter/docs/DETAIL.md)
 
 ## 🛡️ 安全边界
 
@@ -127,7 +127,7 @@ python3 cybertron_primes_engine.py
 
 - [文档目录](docs/README.md) · [当前开发状态](DEVELOPMENT_PLAN.md)
 - [安装与升级](docs/packaging-and-installation.md) · [OpenCode 自然语言验收](docs/testing/opencode-acceptance.md)
-- [v0.9.0 发布说明](docs/releases/v0.9.0.md) · [历史里程碑](docs/stages/v6-progress.md)
+- [v0.11.2 发布说明](docs/releases/v0.11.2.md) · [历史里程碑](docs/stages/v6-progress.md)
 
 ---
 
@@ -135,6 +135,6 @@ python3 cybertron_primes_engine.py
 
 **Plan with intent. Execute with boundaries. Verify with evidence.**
 
-MIT License · [Cybertron v0.9.0](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.9.0)
+MIT License · [Cybertron v0.11.2](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.11.2)
 
 </div>

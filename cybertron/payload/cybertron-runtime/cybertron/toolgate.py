@@ -17,7 +17,7 @@ _RULES = (
     (re.compile(r"\bgit\s+(?:add|commit|tag)\b", re.I), "vcs.write"),
     (re.compile(r"\b(?:openocd|esptool|st-flash)\b|\bpio\s+run\b[^\n]*-t\s*upload", re.I), "device"),
     (re.compile(r"\b(?:docker\s+push|kubectl\s+(?:apply|delete)|ssh|scp|rsync)\b", re.I), "deploy"),
-    (re.compile(r"\b(?:pip3?|pipx|npm|pnpm|yarn|cargo)\s+(?:install|add)\b", re.I), "pkg.install"),
+    (re.compile(r"\b(?:pip3?|pipx|uv|npm|pnpm|yarn|cargo|go)\s+(?:install|add|sync|ci|fetch|get|mod\s+tidy)\b", re.I), "pkg.install"),
     (re.compile(r"\b(?:curl|wget)\b", re.I), "network.read"),
 )
 

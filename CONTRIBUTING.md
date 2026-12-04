@@ -27,7 +27,7 @@ node --test tests/*.test.mjs
 python3 scripts/bump_version.py --check
 ```
 
-涉及安装器、角色、插件或运行时时，还需运行 `node scripts/build-payload.mjs`，分别检查 npm 与 Python 包内容，并在临时项目运行 `opencode2 debug config`、`opencode2 debug agents --standalone`。真实模型调用只在任务需要且有授权的临时项目执行。不要为了低风险文档改动反复调用外部模型。
+涉及安装器、角色、插件、DSH 适配器或运行时时，还需运行 `node scripts/build-payload.mjs`，分别检查 npm 与 Python 包内容，并在临时项目验证 OpenCode (`opencode2 debug config`、`opencode2 debug agents --standalone`) 与 DSH bundle（`dsh plugin --profile <profile> add "$(cybertron dsh path)"`）。真实模型调用只在任务需要且有授权的临时项目执行。不要为了低风险文档改动反复调用外部模型。
 
 ## PR 审查重点
 

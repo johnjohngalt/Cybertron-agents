@@ -29,4 +29,4 @@
 - 其中一渠道成功、另一渠道失败：保留已成功的不可变版本，修复配置后在 GitHub Actions 中只重跑失败的 job。若必须修改包内容，则升级到新版本。
 - 发布后的热修复使用新的补丁版本。PyPI 和 npm 的同版本包不可覆盖；`git tag` 也不移动。
 
-`0.2.0` 是手动发布的历史版本；其实际渠道摘要见[发布验收记录](docs/stages/I-release-020.md)。
+`0.2.0` 是手动发布的历史版本；其实际渠道摘要见[发布验收记录](https://github.com/zhiwenC125/Cybertron-agents/blob/v0.11.2/docs/stages/I-release-020.md)。

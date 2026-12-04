@@ -52,7 +52,19 @@ class DiffFacts:
     device_operation: bool = False
 
 
-def diff_facts(before: Snapshot, after: Snapshot, *, device_operation: bool = False) -> DiffFacts:
+def _path_matches_roots(path: str, roots: tuple[str, ...]) -> str | None:
+    for root in roots:
+        if root.endswith("/**"):
+            prefix = root[:-3]
+            if path == prefix or path.startswith(prefix + "/"):
+                return prefix
+        elif path == root:
+            return root
+    return None
+
+
+def diff_facts(before: Snapshot, after: Snapshot, *, device_operation: bool = False,
+               code_roots: tuple[str, ...] = (), test_roots: tuple[str, ...] = ()) -> DiffFacts:
     """Derive risk inputs from actual workspace bytes, never model arguments."""
     paths = tuple(sorted(path for path in before.entries.keys() | after.entries.keys()
                          if before.entries.get(path) != after.entries.get(path)
@@ -67,11 +79,28 @@ def diff_facts(before: Snapshot, after: Snapshot, *, device_operation: bool = Fa
         old_lines = old.content.decode("utf-8", errors="replace").splitlines() if old and old.kind == "file" else []
         new_lines = new.content.decode("utf-8", errors="replace").splitlines() if new and new.kind == "file" else []
         lines += sum(1 for line in difflib.ndiff(old_lines, new_lines) if line[:1] in {"+", "-"})
-    modules = tuple(sorted({PurePosixPath(path).parts[0] for path in paths if "/" in path}))
+    modules = set()
+    for path in paths:
+        if path.endswith(".md"):
+            continue
+        parts = PurePosixPath(path).parts
+        if parts[0] == "tests" or _path_matches_roots(path, test_roots) is not None:
+            continue
+        matched_code = _path_matches_roots(path, code_roots)
+        if matched_code is not None:
+            root_parts = PurePosixPath(matched_code).parts
+            if len(parts) > len(root_parts) + 1:
+                modules.add("/".join(parts[: len(root_parts) + 1]))
+            else:
+                modules.add(matched_code)
+        elif len(parts) > 2 and parts[0] in {"src", "lib", "app"}:
+            modules.add("/".join(parts[:2]))
+        elif len(parts) > 1:
+            modules.add(parts[0])
     public = any(path.startswith(("include/", "api/")) or path.endswith((".h", "interfaces.py", "schemas.py"))
                  for path in paths)
     firmware = any(path.startswith(("firmware/", "drivers/", "bsp/")) or path.endswith(".ioc") for path in paths)
-    return DiffFacts(paths, lines, modules, public, firmware, device_operation)
+    return DiffFacts(paths, lines, tuple(sorted(modules)), public, firmware, device_operation)
 
 
 def diff_preview(before: Snapshot, after: Snapshot, paths: tuple[str, ...]) -> str:

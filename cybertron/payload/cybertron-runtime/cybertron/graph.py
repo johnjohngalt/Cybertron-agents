@@ -99,6 +99,12 @@ class PlanNode:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PlanNode":
+        if not isinstance(data, Mapping):
+            raise GraphRejected("invalid node payload: expected an object")
+        required = ("node_id", "kind", "capability", "role", "objective")
+        missing = [key for key in required if key not in data]
+        if missing:
+            raise GraphRejected(f"invalid node payload: missing required field(s): {', '.join(missing)}")
         try:
             return cls(
                 node_id=data["node_id"], kind=data["kind"],
@@ -118,7 +124,7 @@ class PlanNode:
                 check_target=data.get("check_target"),
             )
         except (KeyError, TypeError, ValueError) as exc:
-            raise GraphRejected("invalid node payload") from exc
+            raise GraphRejected(f"invalid node payload: {exc}") from exc
 
 
 class PlanGraph:
@@ -129,7 +135,9 @@ class PlanGraph:
                  gates: Iterable[str] = (), human_requests: Iterable[str] = (),
                  attempts: Mapping[str, int] = None, complete: bool = False,
                  access_mode: str = DEFAULT_ACCESS_MODE,
-                 intent: Intent | None = None, planned_verification: bool = False):
+                 intent: Intent | None = None, planned_verification: bool = False,
+                 adaptive_verification: bool = False,
+                 extra_write_roots: Mapping[str, Iterable[str]] | None = None):
         assert_catalog()
         self.access_mode = normalize_access_mode(access_mode)
         items = list(nodes)
@@ -147,6 +155,17 @@ class PlanGraph:
             raise GraphRejected("intent must be an Intent")
         self.intent = intent
         self.planned_verification = planned_verification
+        self.adaptive_verification = adaptive_verification
+        self.extra_write_roots: Dict[str, Tuple[str, ...]] = {}
+        if extra_write_roots:
+            for role_id, roots in extra_write_roots.items():
+                if not isinstance(role_id, str) or role_id not in PRIME_ROLES:
+                    raise GraphRejected(f"unknown role in extra_write_roots: {role_id!r}")
+                cleaned = tuple(str(r) for r in roots)
+                if any(not r or hard_denied(r) for r in cleaned):
+                    raise GraphRejected("extra_write_roots cannot target protected paths")
+                if cleaned:
+                    self.extra_write_roots[role_id] = cleaned
         self.validate()
 
     def validate(self) -> None:
@@ -241,8 +260,17 @@ class PlanGraph:
             raise GraphRejected("workspace-write access mode cannot write outside the project; "
                                 "declare outside paths in external_scope or use "
                                 "access_mode=danger-full-access only after the user authorizes it")
-        if not all(_scope_allowed(scope, roots) for scope in node.write_scope):
+        if not all(_scope_allowed(scope, (*roots, *self.extra_write_roots.get(node.role, ()))) for scope in node.write_scope):
             raise GraphRejected("write_scope exceeds role limit or hard denial")
+        if node.role == "solus-prime":
+            test_roots = (*PRIME_ROLES["alchemist"].write_roots, *self.extra_write_roots.get("alchemist", ()))
+            if any(_scope_allowed(scope, test_roots) for scope in node.write_scope):
+                raise GraphRejected("implementation role cannot write test scopes")
+        elif node.role == "alchemist":
+            code_roots = ("src/**", "app/**", "lib/**", "firmware/**", "drivers/**", "bsp/**",
+                          *self.extra_write_roots.get("solus-prime", ()))
+            if any(_scope_allowed(scope, code_roots) for scope in node.write_scope):
+                raise GraphRejected("test role cannot write business or firmware scopes")
         for scope in node.external_scope:
             if not is_external_scope(scope):
                 raise GraphRejected("external_scope entries must be absolute, home-relative, "
@@ -272,6 +300,10 @@ class PlanGraph:
             payload["intent"] = self.intent.to_dict()
         if self.planned_verification:
             payload["planned_verification"] = True
+        if self.adaptive_verification:
+            payload["adaptive_verification"] = True
+        if self.extra_write_roots:
+            payload["extra_write_roots"] = {role: list(roots) for role, roots in self.extra_write_roots.items()}
         return payload
 
     @classmethod
@@ -286,6 +318,8 @@ class PlanGraph:
                        attempts=data.get("attempts", {}), complete=data.get("complete", False),
                        access_mode=data.get("access_mode", DEFAULT_ACCESS_MODE),
                        planned_verification=data.get("planned_verification", False),
+                       adaptive_verification=data.get("adaptive_verification", False),
+                       extra_write_roots=data.get("extra_write_roots"),
                        intent=(Intent.from_dict(data["intent"])
                                if data.get("intent") is not None else None))
         except (KeyError, TypeError, ValueError) as exc:
@@ -418,7 +452,9 @@ class PlanGraph:
             PlanGraph(candidate.values(), revision=self.revision + 1,
                       gates=gates, human_requests=human_requests, attempts=attempts,
                       complete=complete, access_mode=self.access_mode,
-                      intent=self.intent, planned_verification=planned_verification)
+                      intent=self.intent, planned_verification=planned_verification,
+                      adaptive_verification=self.adaptive_verification,
+                      extra_write_roots=self.extra_write_roots)
         except (GraphRejected, KeyError, TypeError, ValueError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc, GraphRejected) else "invalid operation payload"
             self.events.append({"type": "plan.op.rejected", "op_id": op_id, "reason": reason})

@@ -16,6 +16,186 @@ export default {
     "megatronus",
     "thirteenth"
   ],
+  "fencedShellCommands": {
+    "solus-prime": [
+      [
+        "make"
+      ],
+      [
+        "cmake",
+        "--build"
+      ],
+      [
+        "ruff",
+        "check"
+      ],
+      [
+        "ruff",
+        "format",
+        "--check"
+      ],
+      [
+        "go",
+        "build"
+      ],
+      [
+        "go",
+        "vet"
+      ],
+      [
+        "cargo",
+        "check"
+      ],
+      [
+        "tsc",
+        "--noEmit"
+      ],
+      [
+        "npx",
+        "tsc",
+        "--noEmit"
+      ]
+    ],
+    "micronus-prime": [
+      [
+        "ruff",
+        "check"
+      ],
+      [
+        "ruff",
+        "format",
+        "--check"
+      ],
+      [
+        "python3",
+        "-m",
+        "ruff",
+        "check"
+      ],
+      [
+        "mypy"
+      ],
+      [
+        "clang-tidy"
+      ],
+      [
+        "cppcheck"
+      ],
+      [
+        "tsc",
+        "--noEmit"
+      ],
+      [
+        "npx",
+        "tsc",
+        "--noEmit"
+      ],
+      [
+        "go",
+        "vet"
+      ],
+      [
+        "cargo",
+        "clippy"
+      ],
+      [
+        "cargo",
+        "check"
+      ],
+      [
+        "eslint"
+      ]
+    ],
+    "alchemist": [
+      [
+        "python3",
+        "-m",
+        "unittest"
+      ],
+      [
+        "python3",
+        "-m",
+        "pytest"
+      ],
+      [
+        "pytest"
+      ],
+      [
+        "ctest"
+      ],
+      [
+        "cargo",
+        "test"
+      ],
+      [
+        "cargo",
+        "check"
+      ],
+      [
+        "node",
+        "--test"
+      ],
+      [
+        "go",
+        "test"
+      ],
+      [
+        "npm",
+        "test"
+      ],
+      [
+        "pnpm",
+        "test"
+      ],
+      [
+        "yarn",
+        "test"
+      ]
+    ],
+    "nexus-prime": [
+      [
+        "make"
+      ],
+      [
+        "cmake",
+        "-S"
+      ],
+      [
+        "cmake",
+        "--build"
+      ],
+      [
+        "cmake",
+        "--version"
+      ],
+      [
+        "cargo",
+        "build"
+      ],
+      [
+        "cargo",
+        "check"
+      ],
+      [
+        "go",
+        "build"
+      ],
+      [
+        "npm",
+        "run",
+        "build"
+      ],
+      [
+        "pnpm",
+        "run",
+        "build"
+      ],
+      [
+        "tsc",
+        "--noEmit"
+      ]
+    ]
+  },
   "roles": {
     "vector-prime": {
       "allow": [
@@ -47,7 +227,8 @@ export default {
       "deny": [
         "*--output*",
         "* --ext-diff*",
-        "* -o *"
+        "* -o *",
+        "*--no-index*"
       ]
     },
     "solus-prime": {
@@ -78,7 +259,10 @@ export default {
       "ask": [],
       "deny": [
         "*--fix*",
-        "*--output-file*"
+        "*-fix*",
+        "*-export-fixes*",
+        "*--output-file*",
+        "*--dump*"
       ]
     },
     "alchemist": {
@@ -97,8 +281,16 @@ export default {
     },
     "nexus-prime": {
       "allow": [
+        "arm-none-eabi-gcc *",
+        "arm-none-eabi-g++ *",
+        "arm-none-eabi-as *",
+        "arm-none-eabi-ar *",
+        "arm-none-eabi-ld *",
+        "arm-none-eabi-objcopy *",
+        "arm-none-eabi-objdump *",
         "arm-none-eabi-size *",
-        "arm-none-eabi-* *",
+        "arm-none-eabi-nm *",
+        "arm-none-eabi-readelf *",
         "lsusb*",
         "ls /dev/tty*",
         "cmake *",
@@ -109,14 +301,38 @@ export default {
         "docker --version"
       ],
       "ask": [
+        "arm-none-eabi-gdb*",
+        "make *flash*",
+        "make *upload*",
+        "make *deploy*",
+        "cmake *--target*flash*",
+        "cmake *--target*upload*",
+        "cmake *--target*deploy*",
         "docker build*",
         "docker compose build*",
-        "pio run -t upload*",
+        "pio run*-t upload*",
+        "pio run*--target*upload*",
+        "pio run*--upload-port*",
         "openocd *",
         "esptool*",
         "st-flash*",
         "ssh *",
-        "scp *"
+        "scp *",
+        "pip install *",
+        "pip3 install *",
+        "python3 -m pip install *",
+        "uv add *",
+        "uv sync*",
+        "npm install*",
+        "npm ci*",
+        "pnpm install*",
+        "pnpm add *",
+        "yarn install*",
+        "yarn add *",
+        "cargo add *",
+        "cargo fetch*",
+        "go get *",
+        "go mod tidy*"
       ],
       "deny": []
     }

@@ -33,7 +33,7 @@ def main() -> None:
             assert f"cybertron/payload/{plugin}" in wheel_files, plugin
             assert archive.read(f"cybertron/payload/{plugin}") == (
                 Path("cybertron/v6_plugin") / name).read_bytes(), plugin
-        dsh_files = ("package.json", "cordis.patch.yml", "index.js", "bridge.js",
+        dsh_files = ("package.json", "cordis.patch.yml", "index.js", "bridge.js", "roles_manifest.mjs",
                      "icon.svg", "locale/en.json", "locale/zh.json", "docs/DETAIL.md")
         for rel in dsh_files:
             npm_path = f"payload/dsh-adapter/{rel}"

@@ -39,7 +39,7 @@ export function nativeToolStatus(event) {
  * external path is `ask`, so the host gates it per call and the kernel can
  * record that the gate ran. `danger-full-access` keeps the existing open set.
  */
-export function childPermissionRules({ accessMode, writeScope, externalScope }) {
+export function childPermissionRules({ project, accessMode, writeScope, externalScope, worktreePath }) {
   if (accessMode === 'danger-full-access') {
     return [
       { action: 'edit', resource: '*', effect: 'allow' },
@@ -48,9 +48,31 @@ export function childPermissionRules({ accessMode, writeScope, externalScope }) 
       { action: 'edit', resource: '.opencode/**', effect: 'deny' },
       { action: 'edit', resource: '.cybertron/runs/**', effect: 'deny' },
       { action: 'edit', resource: '.cybertron/templates/**', effect: 'deny' },
+      { action: 'edit', resource: '.cybertron/worktrees/**', effect: 'deny' },
+      { action: 'edit', resource: '.cybertron/milestones/**', effect: 'deny' },
+      { action: 'edit', resource: '.cybertron/project.json', effect: 'deny' },
       { action: 'edit', resource: 'opencode.jsonc', effect: 'deny' },
       { action: 'shell', resource: '*', effect: 'deny' },
     ]
+  }
+  if (worktreePath) {
+    const absScopes = (writeScope || []).map(resource => path.join(worktreePath, resource));
+    let relScopes = [];
+    if (project && !outsideProject(project, worktreePath)) {
+      const relWt = path.relative(project, worktreePath).split(path.sep).join('/');
+      if (relWt) {
+        relScopes = (writeScope || []).map(resource =>
+          path.posix.join(relWt, String(resource).replace(/\\/g, '/')));
+      }
+    }
+    const wtScopes = [...new Set([...absScopes, ...relScopes])];
+    return [
+      { action: 'edit', resource: '*', effect: 'deny' },
+      ...wtScopes.map(resource => ({ action: 'edit', resource, effect: 'allow' })),
+      { action: 'shell', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: '*', effect: 'deny' },
+      { action: 'external_directory', resource: path.join(worktreePath, '*'), effect: 'allow' },
+    ];
   }
   const external = externalScope?.length === 1 ? [
     // V2 checks dirname(target)/* before checking the exact file with edit.
@@ -65,6 +87,15 @@ export function childPermissionRules({ accessMode, writeScope, externalScope }) 
     { action: 'external_directory', resource: '*', effect: 'deny' },
     ...external,
   ]
+}
+
+export function samePermissionRules(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    expected.every((rule, index) => {
+      const current = actual[index];
+      return current?.action === rule.action && current.resource === rule.resource &&
+        current.effect === rule.effect;
+    });
 }
 
 export function outsideProject(project, target) {
@@ -114,5 +145,6 @@ export function reviewerPathDenied(value) {
   let normalized = value.replace(/\\/g, '/');
   if (normalized.startsWith('./')) normalized = normalized.slice(2);
   if (normalized.split('/').includes('.git')) return true;
+  if (normalized === '.env*' || normalized.endsWith('/.env*')) return true;
   return REVIEWER_DENY.some(pattern => new RegExp(globToRegExp(pattern)).test(normalized));
 }

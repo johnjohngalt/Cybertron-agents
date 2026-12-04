@@ -109,6 +109,20 @@ class V6PermissionTests(unittest.TestCase):
                 self.assertEqual(effect, PermissionEffect.ALLOW if agent.agent_id in allowed
                                  else PermissionEffect.DENY)
 
+    def test_fenced_shell_access_matches_both_host_exports(self):
+        allowed = {"solus-prime", "micronus-prime", "alchemist", "nexus-prime"}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            compile_opencode_v2_assets(root)
+            config = json.loads((root / "opencode.jsonc").read_text())
+            for role, settings in config["agents"].items():
+                with self.subTest(role=role):
+                    rules = [rule for rule in settings["permissions"] if rule["action"] == "cy_shell"]
+                    granted = {"action": "cy_shell", "resource": "*", "effect": "allow"}
+                    self.assertEqual(rules, [granted] if role in allowed else [])
+                    markdown = (root / ".opencode" / "agents" / f"{role}.md").read_text()
+                    self.assertEqual('  - action: "cy_shell"' in markdown, role in allowed)
+
     def test_only_l2_reviewer_can_record_rejection(self):
         for agent in THIRTEEN_PRIMES_REGISTRY:
             with self.subTest(agent=agent.agent_id):
@@ -193,9 +207,29 @@ class V6PermissionTests(unittest.TestCase):
             ],
             "nexus-prime": [
                 ("cmake -S . -B build", PermissionEffect.ALLOW),
+                ("arm-none-eabi-gcc -c firmware/main.c", PermissionEffect.ALLOW),
                 ("pio run -t upload", PermissionEffect.ASK),
+                ("pio run --target upload", PermissionEffect.ASK),
+                ("pio run -e stm32 -t upload", PermissionEffect.ASK),
+                ("make flash", PermissionEffect.ASK),
+                ("cmake --build . --target flash", PermissionEffect.ASK),
+                ("arm-none-eabi-gdb firmware.elf", PermissionEffect.ASK),
                 ("openocd -f board.cfg", PermissionEffect.ASK),
                 ("ssh board.local", PermissionEffect.ASK),
+            ],
+            "micronus-prime": [
+                ("ruff check src", PermissionEffect.ALLOW),
+                ("ruff check --fix src", PermissionEffect.DENY),
+                ("clang-tidy -fix src/a.c", PermissionEffect.DENY),
+                ("clang-tidy -export-fixes=out.yaml src/a.c", PermissionEffect.DENY),
+                ("cppcheck --dump src/a.c", PermissionEffect.DENY),
+            ],
+            "vector-prime": [
+                ("git show HEAD", PermissionEffect.ALLOW),
+                ("git blame src/main.c", PermissionEffect.ALLOW),
+                ("git push", PermissionEffect.DENY),
+                ("git log --output=/tmp/x", PermissionEffect.DENY),
+                ("git diff --no-index /etc/passwd README.md", PermissionEffect.DENY),
             ],
             "megatronus": [
                 ("cat /dev/ttyACM0", PermissionEffect.DENY),
@@ -219,3 +253,55 @@ class V6PermissionTests(unittest.TestCase):
                 with self.subTest(agent=agent_id, command=command):
                     self.assertEqual(
                         breaker.verify_tool_call("shell", command, command)[0], expected)
+
+    def test_all_reading_roles_deny_sensitive_paths(self):
+        for agent in THIRTEEN_PRIMES_REGISTRY:
+            if not any(rule.action == "read" and rule.effect is PermissionEffect.ALLOW
+                       for rule in agent.permissions):
+                continue
+            breaker = MegatronusCircuitBreaker(agent.permissions)
+            for secret in (".env", ".ssh/id_rsa", "secrets/db.txt", ".git/config"):
+                with self.subTest(agent=agent.agent_id, path=secret):
+                    self.assertEqual(breaker.verify_tool_call("read", secret, secret)[0],
+                                     PermissionEffect.DENY)
+
+    def test_role_hardening_and_upgrades(self):
+        by_id = {agent.agent_id: agent for agent in THIRTEEN_PRIMES_REGISTRY}
+
+        alpha = MegatronusCircuitBreaker(by_id["alpha-trion"].permissions)
+        self.assertEqual(alpha.verify_tool_call("edit", "AGENTS.md", "baseline")[0],
+                         PermissionEffect.DENY)
+
+        quintus = MegatronusCircuitBreaker(by_id["quintus-prime"].permissions)
+        for denied_edit in ("pyproject.toml", "Cargo.toml", "requirements.txt", "src/app.py"):
+            self.assertEqual(quintus.verify_tool_call("edit", denied_edit, denied_edit)[0],
+                             PermissionEffect.DENY)
+        self.assertEqual(quintus.verify_tool_call("read", "cybertron/registry.py", "r")[0],
+                         PermissionEffect.ALLOW)
+        self.assertEqual(quintus.verify_tool_call("edit", "src/mod/interfaces.py", "iface")[0],
+                         PermissionEffect.ALLOW)
+
+        thirteenth_spec = by_id["thirteenth"]
+        self.assertEqual(thirteenth_spec.model, "deepseek/deepseek-v4-pro")
+        self.assertGreaterEqual(thirteenth_spec.max_steps, 18)
+        thirteenth = MegatronusCircuitBreaker(thirteenth_spec.permissions)
+        self.assertEqual(thirteenth.verify_tool_call("glob", "*", "g")[0], PermissionEffect.ALLOW)
+        self.assertEqual(thirteenth.verify_tool_call("grep", "pattern", "g")[0], PermissionEffect.ALLOW)
+
+        liege = MegatronusCircuitBreaker(by_id["liege-maximo"].permissions)
+        self.assertEqual(liege.verify_tool_call("grep", "pattern", "g")[0], PermissionEffect.ALLOW)
+
+        amalgamous = MegatronusCircuitBreaker(by_id["amalgamous"].permissions)
+        self.assertEqual(amalgamous.verify_tool_call("read", "cybertron/registry.py", "r")[0],
+                         PermissionEffect.ALLOW)
+        self.assertEqual(amalgamous.verify_tool_call("glob", "*", "g")[0], PermissionEffect.ALLOW)
+        self.assertEqual(amalgamous.verify_tool_call("grep", "pattern", "g")[0], PermissionEffect.ALLOW)
+        self.assertEqual(amalgamous.verify_tool_call("edit", "src/a.py", "e")[0], PermissionEffect.DENY)
+        self.assertEqual(amalgamous.verify_tool_call("subagent", "solus-prime", "s")[0],
+                         PermissionEffect.DENY)
+
+    def test_dsh_roles_manifest_matches_registry(self):
+        from cybertron.exporters import dsh_roles_module
+        root = Path(__file__).resolve().parent.parent
+        manifest = (root / "cybertron" / "dsh_adapter" / "roles_manifest.mjs").read_text(encoding="utf-8")
+        self.assertEqual(manifest, dsh_roles_module())
