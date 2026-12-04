@@ -4,8 +4,11 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from cybertron.profiles import CheckRejected, detect_profile, run_check
+from cybertron.host_v6 import PlanValidationError, V6HostBridge
+from cybertron.profiles import (CheckRejected, detect_profile, has_discoverable_python_tests,
+                                run_check)
 
 
 class ProfilesV6Tests(unittest.TestCase):
@@ -106,6 +109,68 @@ class ProfilesV6Tests(unittest.TestCase):
             result = run_check(project, "test")
             self.assertEqual(result["status"], "pass", result["receipts"])
             self.assertIn("Ran 1 test", result["receipts"][-1]["output"])
+
+    def test_discoverable_python_tests_follow_the_unittest_start_directory(self):
+        with tempfile.TemporaryDirectory(prefix="cybertron-m2-test-") as directory:
+            project = Path(directory)
+            (project / "src").mkdir()
+            (project / "src" / "app.py").write_text("VALUE = 1\n")
+            self.assertFalse(has_discoverable_python_tests(project))
+            (project / "test_app.py").write_text("import unittest\n")
+            self.assertTrue(has_discoverable_python_tests(project))
+            # An empty tests/ directory is the start dir, so root modules no longer count.
+            (project / "tests").mkdir()
+            self.assertFalse(has_discoverable_python_tests(project))
+            (project / "tests" / "test_app.py").write_text("import unittest\n")
+            self.assertTrue(has_discoverable_python_tests(project))
+            (project / "tests" / "test_app.py").unlink()
+            vendored = project / "tests" / "node_modules"
+            vendored.mkdir()
+            (vendored / "test_vendor.py").write_text("import unittest\n")
+            self.assertFalse(has_discoverable_python_tests(project))
+
+    def test_dsh_test_node_accepts_root_level_unittest_modules(self):
+        with tempfile.TemporaryDirectory(prefix="cybertron-m2-test-") as directory:
+            project = Path(directory)
+            (project / "src").mkdir()
+            (project / "src" / "app.py").write_text("def add(a, b):\n    return a + b\n")
+            (project / "test_app.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n"
+                "    def test_add(self):\n        self.assertEqual(1, 1)\n"
+            )
+            nodes = [
+                {
+                    "node_id": "v-test", "kind": "verify", "capability": "test.write",
+                    "role": "alchemist", "objective": "Run unit tests", "write_scope": [],
+                    "check_target": "test", "acceptance": ["tests pass"],
+                    "verifiers": ["scope_guard"],
+                },
+                {
+                    "node_id": "accept", "kind": "verify", "capability": "accept",
+                    "role": "megatronus", "objective": "Accept the test receipt",
+                    "depends_on": ["v-test"], "write_scope": [],
+                    "acceptance": ["receipt accepted"], "verifiers": ["scope_guard"],
+                },
+            ]
+            available = {
+                "test": {"available": True, "profile": "python", "kind": "verify",
+                         "capability": "test.write", "role": "alchemist", "receipt": "sandbox"},
+            }
+            bridge = V6HostBridge(project)
+            with patch("cybertron.host_v6.verification_tools", return_value=available):
+                state = bridge.plan(nodes, "ses-root-tests", objective="Run tests",
+                                    planned_verification=True, host="dsh")
+            self.assertEqual(state["status"], "ready")
+            self.assertNotIn("check.tests_missing",
+                             [item["code"] for item in state["review"]["findings"]])
+
+            (project / "test_app.py").unlink()
+            with patch("cybertron.host_v6.verification_tools", return_value=available):
+                with self.assertRaises(PlanValidationError) as caught:
+                    bridge.plan(nodes, "ses-no-tests", objective="Run tests",
+                                planned_verification=True, host="dsh")
+            self.assertTrue(any(item["code"] == "check.tests_missing"
+                                 for item in caught.exception.findings))
 
     def test_doc_only_and_ignored_dir_python_files_do_not_detect_python(self):
         with tempfile.TemporaryDirectory(prefix="cybertron-m2-test-") as directory:

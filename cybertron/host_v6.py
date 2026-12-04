@@ -45,7 +45,8 @@ from .learning import (TemplateRejected, distill_template, instantiate, is_reque
                        list_templates, load_template, request_class_of, save_template)
 from .metrics import MetricsError, collect, render_panel, run_metrics, summarize, template_summary
 from .profiles import (CHECK_TARGETS, PROFILE_TOOLS, CheckRejected, available_check_targets,
-                       check_inputs_digest, detect_profile, run_check, verification_tools)
+                       check_inputs_digest, detect_profile, has_discoverable_python_tests,
+                       run_check, verification_tools)
 from .scope_guard import FileState, ScopeGuard, Snapshot
 from .scheduler_v6 import affected_subgraph, dispatchable, scopes_overlap
 from .worktree import (WorktreeError, commit_worktree_changes, create_worktree,
@@ -1062,7 +1063,7 @@ class V6HostBridge:
         valid_targets = available_check_targets(self.project)
         test_tool = tools.get("test", {})
         python_tests_missing = (test_tool.get("profile") == "python"
-                                and not any((self.project / "tests").rglob("test*.py")))
+                                and not has_discoverable_python_tests(self.project))
         gate_nodes = {"scope_guard": list(graph.nodes.values())}
         _MANIFEST_NAMES = ("pyproject.toml", "requirements", "package.json", "package-lock.json",
                            "pnpm-lock.yaml", "yarn.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum")
@@ -1182,7 +1183,9 @@ class V6HostBridge:
                                      node.node_id in affected_subgraph(graph, other.node_id))
                         if not any(other.capability == "test.write" and other.write_scope for other in producers):
                             add(severity, "check.tests_missing",
-                                "Python test needs a tests/test*.py suite or a dependent test-writing step",
+                                "Python test needs a discoverable test*.py module "
+                                "(under tests/ when that directory exists, otherwise from the project root) "
+                                "or a dependent test-writing step",
                                 node.node_id)
             if node.kind == "review":
                 if graph.planned_verification and (

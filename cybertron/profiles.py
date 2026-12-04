@@ -71,6 +71,38 @@ class CheckReceipt:
         return vars(self).copy()
 
 
+def has_discoverable_python_tests(project: Path) -> bool:
+    """True when ``run_check`` would see a ``test*.py`` module.
+
+    Discovery matches ``run_check``: ``tests/`` when that directory exists,
+    otherwise the project root. Directories the sandbox copy omits are skipped,
+    so a suite that lives only under ``node_modules`` or ``.venv`` does not count.
+    """
+    project = Path(project)
+    tests_dir = project / "tests"
+    start = tests_dir if tests_dir.is_dir() else project
+    ignored = set(_DEFAULT_CHECK_IGNORE)
+    ignored.add("build")
+    try:
+        ignored.update(load_project_config(project).ignore_dirs)
+    except ProjectConfigError:
+        pass
+    for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
+        current = Path(dirpath)
+        blocked = ignored | {".cybertron"} if current == project else ignored
+        dirnames[:] = [
+            name for name in dirnames
+            if name not in blocked and not (current / name).is_symlink()
+        ]
+        for name in filenames:
+            if not (name.startswith("test") and name.endswith(".py")):
+                continue
+            path = current / name
+            if not path.is_symlink() and path.is_file():
+                return True
+    return False
+
+
 def _has_bare_python_layout(project: Path) -> bool:
     """Detect bare Python projects (requirements.txt or project-owned .py files)."""
     requirements = project / "requirements.txt"
