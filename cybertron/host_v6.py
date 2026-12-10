@@ -7,7 +7,6 @@ and the event ledger. A returned background tool call never completes a node.
 from __future__ import annotations
 
 import base64
-import fcntl
 import hashlib
 import itertools
 import json
@@ -28,6 +27,7 @@ from .access import (DEFAULT_ACCESS_MODE, hard_denied, is_external_scope, normal
 from .graph import GraphRejected, PlanGraph, PlanNode, _scope_allowed
 from .authority import can_escalate, denied_for_reviewer
 from .fenced_shell import ShellRejected, run_fenced_shell
+from .file_lock import exclusive_lock
 from .gates import Risk, diff_facts, diff_preview, risk_floor
 from .grants import (GRANT_KINDS, MAX_TTL_SECONDS, GrantRejected, binding_hash,
                      clamp_ttl, covers, normalize_constraints, normalize_kind,
@@ -72,8 +72,8 @@ def _serialized(method):
     @wraps(method)
     def locked(self, run_id, *args, **kwargs):
         with (self._dir(run_id) / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            return method(self, run_id, *args, **kwargs)
+            with exclusive_lock(lock):
+                return method(self, run_id, *args, **kwargs)
     return locked
 
 

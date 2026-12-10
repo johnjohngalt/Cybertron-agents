@@ -155,7 +155,7 @@ def plan(payload: Path, base: Path) -> list:
     if not runtime.is_dir():
         runtime = payload.parent / "cybertron"
     extras = [("plugins", payload / "plugins" / name, base / "plugins" / name)
-              for name in ("cybertron.js", "hook_logic.mjs", "shell_policy.mjs")]
+              for name in ("cybertron.js", "hook_logic.mjs", "shell_policy.mjs", "python_exe.mjs")]
     extras.extend(("runtime", src, base / "cybertron-runtime" / "cybertron" / src.name)
                   for src in sorted(runtime.glob("*.py")))
     if not (runtime / "plugin_cli.py").is_file():
@@ -393,6 +393,7 @@ def run_doctor(args) -> int:
     plugin = base / "plugins" / "cybertron.js"
     plugin_helper = base / "plugins" / "hook_logic.mjs"
     plugin_policy = base / "plugins" / "shell_policy.mjs"
+    plugin_python = base / "plugins" / "python_exe.mjs"
     runtime = base / "cybertron-runtime" / "cybertron" / "plugin_cli.py"
     if payload is None:
         expected = KNOWN_AGENT_COUNT
@@ -408,12 +409,12 @@ def run_doctor(args) -> int:
     print(f"角色来源: {source}")
     print(f"已安装角色: {len(agents)}（期望 {expected}）")
     print(f"已安装命令: {len(commands)}")
-    print(f"运行时: {'存在' if plugin.is_file() and plugin_helper.is_file() and plugin_policy.is_file() and runtime.is_file() else '缺失'}")
+    runtime_ready = (plugin.is_file() and plugin_helper.is_file() and plugin_policy.is_file()
+                     and plugin_python.is_file() and runtime.is_file())
+    print(f"运行时: {'存在' if runtime_ready else '缺失'}")
     print(f"配置: {'存在' if config.exists() else '缺失'}")
     print(f"python: {sys.version.split()[0]}")
-    healthy = len(agents) == expected and len(commands) == 1 and config.is_file() \
-        and plugin.is_file() and plugin_helper.is_file() and plugin_policy.is_file() \
-        and runtime.is_file()
+    healthy = len(agents) == expected and len(commands) == 1 and config.is_file() and runtime_ready
     if duplicate:
         print("提示: 检测到全局与项目重复安装；只保留一处，另一个插件会被重复加载。")
     if not healthy:

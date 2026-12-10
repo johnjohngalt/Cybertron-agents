@@ -93,10 +93,10 @@ if [ "$DOCTOR" = "1" ]; then
   if [ -f "$OTHER/plugins/cybertron.js" ]; then echo "另一处安装: 检测到 $OTHER"; else echo "另一处安装: 无"; fi
   echo "已安装角色: ${AGENT_COUNT}（期望 13）"
   echo "已安装命令: ${COMMAND_COUNT}（期望 1）"
-  echo "运行时: $BASE/plugins/cybertron.js、hook_logic.mjs、shell_policy.mjs 与 $BASE/cybertron-runtime/cybertron/plugin_cli.py"
+  echo "运行时: $BASE/plugins/cybertron.js、hook_logic.mjs、shell_policy.mjs、python_exe.mjs 与 $BASE/cybertron-runtime/cybertron/plugin_cli.py"
   [ "$AGENT_COUNT" -eq 13 ] && [ "$COMMAND_COUNT" -eq 1 ] && [ -f "$BASE/opencode.jsonc" ] \
     && [ -f "$BASE/plugins/cybertron.js" ] && [ -f "$BASE/plugins/hook_logic.mjs" ] \
-    && [ -f "$BASE/plugins/shell_policy.mjs" ] \
+    && [ -f "$BASE/plugins/shell_policy.mjs" ] && [ -f "$BASE/plugins/python_exe.mjs" ] \
     && [ -f "$BASE/cybertron-runtime/cybertron/plugin_cli.py" ]
   exit $?
 fi
