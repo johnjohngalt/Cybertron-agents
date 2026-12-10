@@ -27,13 +27,14 @@ def main() -> None:
         for agent in npm_agents:
             assert archive.read(f"cybertron/payload/agents/{agent}") == (
                 Path(".opencode/agents") / agent).read_bytes()
-        for name in ("cybertron.js", "hook_logic.mjs", "shell_policy.mjs"):
+        for name in ("cybertron.js", "hook_logic.mjs", "shell_policy.mjs", "python_exe.mjs"):
             plugin = f"plugins/{name}"
             assert f"payload/{plugin}" in npm_files, plugin
             assert f"cybertron/payload/{plugin}" in wheel_files, plugin
             assert archive.read(f"cybertron/payload/{plugin}") == (
                 Path("cybertron/v6_plugin") / name).read_bytes(), plugin
-        dsh_files = ("package.json", "cordis.patch.yml", "index.js", "bridge.js", "roles_manifest.mjs",
+        dsh_files = ("package.json", "cordis.patch.yml", "index.js", "bridge.js", "python_exe.mjs",
+                     "roles_manifest.mjs",
                      "icon.svg", "locale/en.json", "locale/zh.json", "docs/DETAIL.md")
         for rel in dsh_files:
             npm_path = f"payload/dsh-adapter/{rel}"

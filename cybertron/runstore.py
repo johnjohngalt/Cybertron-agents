@@ -6,7 +6,6 @@ regenerated after an interrupted write. This module never invokes an agent.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -19,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .execution import EvidenceSource, QualityEvidence, QualityKind
+from .file_lock import exclusive_lock
 from .ledger import CybertronTaskLedger, LedgerStep, PrimaPlanOrchestrator
 
 
@@ -206,14 +206,17 @@ class RunStore:
     def _writer(self, directory: Path) -> Iterator[None]:
         lock_path = self._safe_file(directory / ".lock")
         with lock_path.open("a+b") as handle:
+            # Acquire before the protected section. A BlockingIOError raised by
+            # the critical section must not be reported as RunLocked.
+            lock = exclusive_lock(handle, blocking=False)
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock.__enter__()
             except BlockingIOError as exc:
                 raise RunLocked("Run already has a writer") from exc
             try:
                 yield
             finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                lock.__exit__(None, None, None)
 
     @staticmethod
     def _atomic_json(path: Path, value: object) -> None:

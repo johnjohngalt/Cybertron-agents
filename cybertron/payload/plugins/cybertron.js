@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules, samePermissionRules,
   outsideProject, toolPath, externalFileState, runIsTerminal, reviewerPathDenied } from './hook_logic.mjs';
 import shellPolicy from './shell_policy.mjs';
+import { resolvePython } from './python_exe.mjs';
 
 const pluginDirectory = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY_ROLES = new Set(['prima', 'thirteenth']);
@@ -93,8 +94,9 @@ function primaryModel(project) {
 function bridge(operation, project, payload, signal) {
   return new Promise((resolve, reject) => {
     const runtime = runtimePath();
-    const child = spawn(process.env.CYBERTRON_PYTHON || 'python3',
-      ['-m', 'cybertron.host_v6_cli', operation, '--project', project], {
+    const python = resolvePython();
+    const child = spawn(python.command,
+      [...python.prefixArgs, '-m', 'cybertron.host_v6_cli', operation, '--project', project], {
         cwd: runtime, shell: false, signal,
         env: { ...process.env, PYTHONPATH: [runtime, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
         stdio: ['pipe', 'pipe', 'pipe'],

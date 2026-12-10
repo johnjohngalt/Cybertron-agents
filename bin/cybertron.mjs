@@ -11,20 +11,26 @@ import {
   resolvePayload,
   targetBase,
 } from '../lib/install.mjs';
+import { resolvePython } from '../lib/python_exe.mjs';
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-function runModelCli(args) {
+function runPythonModule(moduleName, args) {
   const runtime = existsSync(path.join(pkgRoot, '.opencode', 'agents'))
     ? pkgRoot : path.join(pkgRoot, 'payload', 'cybertron-runtime');
-  const result = spawnSync(process.env.CYBERTRON_PYTHON || 'python3',
-    ['-m', 'cybertron.model_cli', ...args], {
+  const python = resolvePython();
+  const result = spawnSync(python.command,
+    [...python.prefixArgs, '-m', moduleName, ...args], {
       cwd: runtime, stdio: 'inherit', shell: false,
       env: { ...process.env, CYBERTRON_PROJECT_CWD: process.cwd(),
         PYTHONPATH: [runtime, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
   });
   if (result.error) throw result.error;
   return result.status ?? 1;
+}
+
+function runModelCli(args) {
+  return runPythonModule('cybertron.model_cli', args);
 }
 
 function usage() {
@@ -43,16 +49,7 @@ function usage() {
 }
 
 function runV6Cli(args) {
-  const runtime = existsSync(path.join(pkgRoot, '.opencode', 'agents'))
-    ? pkgRoot : path.join(pkgRoot, 'payload', 'cybertron-runtime');
-  const result = spawnSync(process.env.CYBERTRON_PYTHON || 'python3',
-    ['-m', 'cybertron.v6_cli', ...args], {
-      cwd: runtime, stdio: 'inherit', shell: false,
-      env: { ...process.env, CYBERTRON_PROJECT_CWD: process.cwd(),
-        PYTHONPATH: [runtime, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
-  });
-  if (result.error) throw result.error;
-  return result.status ?? 1;
+  return runPythonModule('cybertron.v6_cli', args);
 }
 
 function parseArgs(argv) {
@@ -181,6 +178,7 @@ function runDoctor(opts) {
   const plugin = path.join(base, 'plugins', 'cybertron.js');
   const pluginHelper = path.join(base, 'plugins', 'hook_logic.mjs');
   const pluginPolicy = path.join(base, 'plugins', 'shell_policy.mjs');
+  const pluginPython = path.join(base, 'plugins', 'python_exe.mjs');
   const runtime = path.join(base, 'cybertron-runtime', 'cybertron', 'plugin_cli.py');
   const config = path.join(base, 'opencode.jsonc');
   const expected = listMarkdown(payload.agents).length;
@@ -193,7 +191,7 @@ function runDoctor(opts) {
   console.log(`另一处安装: ${duplicate ? `检测到 ${other}` : '无'}`);
   console.log(`已安装角色: ${agents.length}（期望 ${expected}）`);
   console.log(`已安装命令: ${commands.length}`);
-  console.log(`运行时: ${existsSync(plugin) && existsSync(pluginHelper) && existsSync(pluginPolicy) && existsSync(runtime) ? '存在' : '缺失'}`);
+  console.log(`运行时: ${existsSync(plugin) && existsSync(pluginHelper) && existsSync(pluginPolicy) && existsSync(pluginPython) && existsSync(runtime) ? '存在' : '缺失'}`);
   console.log(`配置: ${existsSync(config) ? '存在' : '缺失'}`);
   console.log(`node: ${process.version}`);
 
@@ -204,7 +202,8 @@ function runDoctor(opts) {
     console.log('提示: 角色数量不符，重新运行当前安装入口的 init --apply。');
   }
   if (agents.length !== expected || commands.length !== 1 || !existsSync(config)
-      || !existsSync(plugin) || !existsSync(pluginHelper) || !existsSync(pluginPolicy) || !existsSync(runtime)) {
+      || !existsSync(plugin) || !existsSync(pluginHelper) || !existsSync(pluginPolicy)
+      || !existsSync(pluginPython) || !existsSync(runtime)) {
     process.exitCode = 1;
   }
 }

@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import rolesManifest from './roles_manifest.mjs'
+import { resolvePython } from './python_exe.mjs'
 
 const MAX_OUTPUT = 2 * 1024 * 1024
 const ADAPTER_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -302,10 +303,10 @@ export function pythonPathRoots(project) {
 }
 
 export function callBridge(operation, project, payload, signal, config = {}) {
-  const python = config.python || process.env.CYBERTRON_PYTHON || 'python3'
+  const python = resolvePython({ override: config.python || undefined })
   const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : 120000
   return new Promise((resolve, reject) => {
-    const child = spawn(python, ['-m', 'cybertron.host_v6_cli', operation, '--project', project], {
+    const child = spawn(python.command, [...python.prefixArgs, '-m', 'cybertron.host_v6_cli', operation, '--project', project], {
       cwd: project,
       shell: false,
       env: { ...process.env,
