@@ -62,7 +62,9 @@ class DeviceNodeKernel:
             budget={"max_attempts": 1},
         )
         graph = PlanGraph([node])
-        self.plan_path.write_text(json.dumps(graph.to_dict(), ensure_ascii=False, indent=2))
+        self.plan_path.write_text(
+            json.dumps(graph.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8")
         return graph
 
     def run(self, plan: FlashPlan, approval: ApprovalReceipt, broker: DeviceBroker, *,
@@ -154,7 +156,9 @@ class DeviceNodeKernel:
             "completed": "completed", "blocked": "blocked", "failed": "failed",
             "outcome_unknown": "failed",
         }[status]
-        self.plan_path.write_text(json.dumps(graph.to_dict(), ensure_ascii=False, indent=2))
+        self.plan_path.write_text(
+            json.dumps(graph.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8")
         summary = {
             "run_id": self.run_id, "node_id": self.node_id, "status": status,
             "error": error, "events_path": str(self.events_path),
@@ -162,5 +166,6 @@ class DeviceNodeKernel:
             "result": result,
         }
         (self.run_dir / "state.json").write_text(
-            json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+            json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
         return summary
