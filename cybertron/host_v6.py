@@ -177,7 +177,7 @@ class V6HostBridge:
                 if not metadata.is_file() or metadata.is_symlink():
                     continue
                 try:
-                    data = json.loads(metadata.read_text())
+                    data = json.loads(metadata.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
                 if data.get("run_id") == run_id:
@@ -200,12 +200,13 @@ class V6HostBridge:
         if not run_file.is_file() or run_file.is_symlink():
             return "opencode"
         try:
-            return json.loads(run_file.read_text()).get("host", "opencode")
+            return json.loads(run_file.read_text(encoding="utf-8")).get("host", "opencode")
         except (OSError, ValueError):
             return "opencode"
 
     def _graph(self, run_id: str) -> PlanGraph:
-        return PlanGraph.from_dict(json.loads((self._dir(run_id) / "plan.json").read_text()))
+        return PlanGraph.from_dict(json.loads(
+            (self._dir(run_id) / "plan.json").read_text(encoding="utf-8")))
 
     def _append(self, run_id: str, kind: str, **fields: Any) -> None:
         path = self._dir(run_id) / "events.jsonl"
@@ -216,7 +217,7 @@ class V6HostBridge:
     def events(self, run_id: str) -> list[dict]:
         path = self._dir(run_id) / "events.jsonl"
         try:
-            return [json.loads(line) for line in path.read_text().splitlines() if line]
+            return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
         except (ValueError, TypeError) as exc:
             raise HostBridgeError("event log is corrupt") from exc
 
@@ -971,7 +972,7 @@ class V6HostBridge:
             "supersedes_run_id": supersedes_run_id,
             "change_reason": change_reason[:500],
             "seed_from_run_id": seed_from_run_id,
-        }, ensure_ascii=False))
+        }, ensure_ascii=False), encoding="utf-8")
         (directory / "events.jsonl").touch()
         self._append(run_id, "plan.created", node_id=nodes[0]["node_id"] if len(nodes) == 1 else None,
                      node_ids=[node["node_id"] for node in nodes],
@@ -1036,11 +1037,11 @@ class V6HostBridge:
                          reason: str) -> None:
         directory = self._dir(old_run_id)
         run_file = directory / "run.json"
-        data = json.loads(run_file.read_text())
+        data = json.loads(run_file.read_text(encoding="utf-8"))
         data["superseded_by"] = new_run_id
         data["superseded_utc"] = _utc()
         data["supersede_reason"] = (reason or "")[:500]
-        run_file.write_text(json.dumps(data, ensure_ascii=False))
+        run_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         self._append(old_run_id, "run.superseded", superseded_by=new_run_id,
                      reason=(reason or "")[:500])
 
@@ -1689,7 +1690,7 @@ class V6HostBridge:
         metadata = {}
         if (run_dir / "run.json").is_file() and not (run_dir / "run.json").is_symlink():
             try:
-                metadata = json.loads((run_dir / "run.json").read_text())
+                metadata = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 metadata = {}
         computed_status = ("running" if active else
@@ -2050,7 +2051,7 @@ class V6HostBridge:
                     metadata.is_symlink() or not metadata.is_file():
                 continue
             try:
-                record = json.loads(metadata.read_text())
+                record = json.loads(metadata.read_text(encoding="utf-8"))
                 run_id = record["run_id"]
                 state = self.state(run_id)
                 events = self.events(run_id)
@@ -2527,7 +2528,7 @@ class V6HostBridge:
             ancestor = run_id
             seen = {run_id}
             while not previous:
-                metadata = json.loads((self._dir(ancestor) / "run.json").read_text())
+                metadata = json.loads((self._dir(ancestor) / "run.json").read_text(encoding="utf-8"))
                 ancestor = metadata.get("supersedes_run_id")
                 if not ancestor or ancestor in seen:
                     break

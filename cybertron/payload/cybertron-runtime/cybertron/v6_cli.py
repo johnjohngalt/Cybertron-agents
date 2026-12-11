@@ -39,7 +39,7 @@ def _runs(project: Path, warnings: list[str] | None = None) -> list[dict]:
                 warnings.append(f"{directory.name}: missing or symlinked run.json")
             continue
         try:
-            data = json.loads(run_file.read_text())
+            data = json.loads(run_file.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             if warnings is not None:
                 warnings.append(f"{directory.name}: unreadable run.json ({exc})")
@@ -102,7 +102,7 @@ def cmd_show(args) -> int:
     run_file = Path(state["run_dir"]) / "run.json"
     if run_file.is_file():
         try:
-            meta = json.loads(run_file.read_text())
+            meta = json.loads(run_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             meta = {}
     print(f"run: {state['run_id']}")
@@ -159,7 +159,7 @@ def cmd_lineage(args) -> int:
             meta = {}
             if run_file.is_file():
                 try:
-                    meta = json.loads(run_file.read_text())
+                    meta = json.loads(run_file.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     meta = {}
             chain.append((run_id, meta.get("slug", "-"), state.get("status", "-")))

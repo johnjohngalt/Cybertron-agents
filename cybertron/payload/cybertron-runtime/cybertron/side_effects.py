@@ -48,7 +48,8 @@ class SideEffectGuard:
     def _events(self, run_id: str) -> list[dict]:
         directory, metadata = self.store._locate(run_id)
         self.store._replay(directory, metadata)
-        return [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
+        return [json.loads(line) for line in
+                (directory / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
     def _plan(self, run_id: str, plan_id: str) -> dict:
         matches = [event["payload"] for event in self._events(run_id)

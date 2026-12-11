@@ -282,6 +282,7 @@ def check_profile(project: Path, target: str) -> str:
         if profile.startswith("cmake-") and target == "test":
             raise CheckRejected("CMake test target requires a declared test framework")
         raise CheckRejected(f"{profile} profile does not provide {target}")
+    # sim.expect is a project script compared with locale-decoded Renode output.
     if target == "sim" and not (project / "sim.expect").read_text().strip():
         raise CheckRejected("sim.expect is empty")
     for tool in ("sandbox-exec", *tools):
@@ -320,6 +321,8 @@ def run_check(project: Path, target: str) -> dict:
         if profile == "renode":
             if target != "sim":
                 raise CheckRejected(f"{profile} profile does not provide {target}")
+            # Same locale encoding as check_profile; the string is matched
+            # against subprocess output decoded with that encoding.
             expect = (copy / "sim.expect").read_text().strip()
             if not expect:
                 raise CheckRejected("sim.expect is empty")
@@ -340,7 +343,8 @@ def run_check(project: Path, target: str) -> dict:
             receipts.append(_run([cmake, "-S", ".", "-B", "build",
                                   "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"], copy, scratch))
             if receipts[-1].exit == 0:
-                database = json.loads((copy / "build" / "compile_commands.json").read_text())
+                database = json.loads(
+                    (copy / "build" / "compile_commands.json").read_text(encoding="utf-8"))
                 if profile == "cmake-arm" and not any(
                     "arm-none-eabi" in entry.get("command", "") for entry in database
                 ):
