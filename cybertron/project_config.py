@@ -17,6 +17,8 @@ from .authority import denied_for_reviewer
 from .registry import FENCED_SHELL_COMMANDS, PRIME_ROLES
 
 PROJECT_CONFIG_REL = ".cybertron/project.json"
+GOVERNANCE_MODES = ("light", "standard", "strict")
+DEFAULT_GOVERNANCE_MODE = "light"
 MERGE_MODES = ("ask", "auto", "manual")
 WORKTREE_ISOLATION_MODES = ("parallel", "always", "off")
 _CHECK_NAME_RE = re.compile(r"^[a-z][a-z0-9:_-]{0,47}$")
@@ -56,12 +58,45 @@ class ProjectConfig:
     build_roots: tuple[str, ...] = ()
     checks: dict[str, CustomCheckSpec] = None  # type: ignore[assignment]
     ignore_dirs: tuple[str, ...] = ()
-    worktree_merge_mode: str = "ask"
+    governance_mode: str = DEFAULT_GOVERNANCE_MODE
+    worktree_merge_mode: str = "auto"
     worktree_isolation: str = "parallel"
 
     def __post_init__(self) -> None:
         if self.checks is None:
             object.__setattr__(self, "checks", {})
+
+    @property
+    def is_light(self) -> bool:
+        return self.governance_mode == "light"
+
+    @property
+    def is_standard(self) -> bool:
+        return self.governance_mode == "standard"
+
+    @property
+    def is_strict(self) -> bool:
+        return self.governance_mode == "strict"
+
+    @property
+    def allow_code_test_combined(self) -> bool:
+        return self.governance_mode == "light"
+
+    @property
+    def skip_interface_auto_replan(self) -> bool:
+        return self.governance_mode == "light"
+
+    @property
+    def in_place_checks(self) -> bool:
+        return self.governance_mode == "light"
+
+    @property
+    def allow_project_delete_without_grant(self) -> bool:
+        return self.governance_mode == "light"
+
+    @property
+    def allow_direct_roles(self) -> bool:
+        return self.governance_mode == "light"
 
     def extra_write_roots(self) -> dict[str, tuple[str, ...]]:
         mapping = {
@@ -80,6 +115,7 @@ class ProjectConfig:
             "build_roots": list(self.build_roots),
             "checks": {name: spec.to_dict() for name, spec in self.checks.items()},
             "ignore_dirs": list(self.ignore_dirs),
+            "governance_mode": self.governance_mode,
             "worktree_merge_mode": self.worktree_merge_mode,
             "worktree_isolation": self.worktree_isolation,
         }
@@ -232,7 +268,12 @@ def load_project_config(project: Path) -> ProjectConfig:
     checks = _parse_checks(raw.get("checks"))
     ignore_dirs = _parse_ignore_dirs(raw.get("ignore_dirs"))
 
-    merge_mode = raw.get("worktree_merge_mode", "ask")
+    governance_mode = raw.get("governance_mode", DEFAULT_GOVERNANCE_MODE)
+    if governance_mode not in GOVERNANCE_MODES:
+        raise ProjectConfigError(f"governance_mode must be one of {GOVERNANCE_MODES}")
+
+    default_merge = "ask" if governance_mode == "strict" else "auto"
+    merge_mode = raw.get("worktree_merge_mode", default_merge)
     if merge_mode not in MERGE_MODES:
         raise ProjectConfigError(f"worktree_merge_mode must be one of {MERGE_MODES}")
     isolation = raw.get("worktree_isolation", "parallel")
@@ -246,6 +287,7 @@ def load_project_config(project: Path) -> ProjectConfig:
         build_roots=build_roots,
         checks=checks,
         ignore_dirs=ignore_dirs,
+        governance_mode=governance_mode,
         worktree_merge_mode=merge_mode,
         worktree_isolation=isolation,
     )

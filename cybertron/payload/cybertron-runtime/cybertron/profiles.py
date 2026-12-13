@@ -54,7 +54,8 @@ _DEFAULT_CHECK_IGNORE = frozenset({
     ".git", "node_modules", ".venv", "venv", "__pycache__",
     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".cache",
     ".next", ".nuxt", ".turbo", ".svelte-kit", ".parcel-cache",
-    "coverage", ".tox", ".eggs", "dist", "target", ".gradle", ".idea",
+    "coverage", ".coverage", "tsconfig.tsbuildinfo", ".tox", ".eggs",
+    "dist", "target", ".gradle", ".idea",
 })
 
 
@@ -69,6 +70,38 @@ class CheckReceipt:
 
     def to_dict(self) -> dict:
         return vars(self).copy()
+
+
+def has_discoverable_python_tests(project: Path) -> bool:
+    """True when ``run_check`` would see a ``test*.py`` module.
+
+    Discovery matches ``run_check``: ``tests/`` when that directory exists,
+    otherwise the project root. Directories the sandbox copy omits are skipped,
+    so a suite that lives only under ``node_modules`` or ``.venv`` does not count.
+    """
+    project = Path(project)
+    tests_dir = project / "tests"
+    start = tests_dir if tests_dir.is_dir() else project
+    ignored = set(_DEFAULT_CHECK_IGNORE)
+    ignored.add("build")
+    try:
+        ignored.update(load_project_config(project).ignore_dirs)
+    except ProjectConfigError:
+        pass
+    for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
+        current = Path(dirpath)
+        blocked = ignored | {".cybertron"} if current == project else ignored
+        dirnames[:] = [
+            name for name in dirnames
+            if name not in blocked and not (current / name).is_symlink()
+        ]
+        for name in filenames:
+            if not (name.startswith("test") and name.endswith(".py")):
+                continue
+            path = current / name
+            if not path.is_symlink() and path.is_file():
+                return True
+    return False
 
 
 def _has_bare_python_layout(project: Path) -> bool:
@@ -221,7 +254,48 @@ def _run(argv: list[str], cwd: Path, scratch: Path) -> CheckReceipt:
                         hashlib.sha256(output.encode()).hexdigest(), output)
 
 
-def check_profile(project: Path, target: str) -> str:
+_SAFE_ENV_EXACT = frozenset({
+    "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "SHELL", "USER", "LOGNAME",
+    "VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "NODE_PATH", "CARGO_HOME",
+    "RUSTUP_HOME", "GOPATH", "GOCACHE", "DEVELOPER_DIR", "SDKROOT",
+    "PYTHONDONTWRITEBYTECODE", "PYTHONHASHSEED", "CI",
+})
+_SECRET_ENV_SUBSTRINGS = (
+    "KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH",
+    "COOKIE", "SESSION", "FEISHU", "OPENAI", "DEEPSEEK", "ANTHROPIC", "AWS_",
+)
+
+
+def _sanitized_in_place_env() -> dict[str, str]:
+    env: dict[str, str] = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if key in _SAFE_ENV_EXACT or upper.startswith("LC_") or upper.startswith("CYBERTRON_"):
+            if key == "CYBERTRON_SANDBOX" or not any(sub in upper for sub in _SECRET_ENV_SUBSTRINGS):
+                env[key] = value
+                continue
+        if not any(sub in upper for sub in _SECRET_ENV_SUBSTRINGS):
+            env[key] = value
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.setdefault("PYTHONHASHSEED", "0")
+    return env
+
+
+def _run_in_place(argv: list[str], cwd: Path) -> CheckReceipt:
+    """Run a check command directly in the project workspace without full copytree."""
+    env = _sanitized_in_place_env()
+    command = " ".join(argv)
+    try:
+        result = subprocess.run(argv, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=120, check=False)
+        code, output = result.returncode, result.stdout
+    except subprocess.TimeoutExpired as exc:
+        code, output = 124, str(exc.stdout or "") + "\ncheck timed out"
+    return CheckReceipt("tool", command, code, datetime.now(timezone.utc).isoformat(),
+                        hashlib.sha256(output.encode()).hexdigest(), output)
+
+
+def check_profile(project: Path, target: str, *, require_sandbox: bool = True) -> str:
     """Check fixed runner prerequisites without running project code."""
     project = Path(project).resolve()
     if not project.is_dir():
@@ -234,7 +308,8 @@ def check_profile(project: Path, target: str) -> str:
         spec = cfg.checks[target]
         if not (project / spec.cwd).is_dir():
             raise CheckRejected(f"check {target!r} cwd is absent: {spec.cwd}")
-        for tool in ("sandbox-exec", spec.argv[0]):
+        tools_needed = ("sandbox-exec", spec.argv[0]) if require_sandbox else (spec.argv[0],)
+        for tool in tools_needed:
             _binary(tool)
         return f"custom:{spec.role}"
     if target not in CHECK_TARGETS:
@@ -252,102 +327,119 @@ def check_profile(project: Path, target: str) -> str:
         raise CheckRejected(f"{profile} profile does not provide {target}")
     if target == "sim" and not (project / "sim.expect").read_text().strip():
         raise CheckRejected("sim.expect is empty")
-    for tool in ("sandbox-exec", *tools):
+    tools_needed = ("sandbox-exec", *tools) if require_sandbox else tuple(tools)
+    for tool in tools_needed:
         _binary(tool)
     return profile
 
 
-def verification_tools(project: Path) -> dict:
+def verification_tools(project: Path, *, require_sandbox: bool = True) -> dict:
     targets = {}
     for target, (capability, role) in available_check_targets(project).items():
         try:
-            status = {"available": True, "profile": check_profile(project, target)}
+            status = {"available": True, "profile": check_profile(project, target, require_sandbox=require_sandbox)}
         except (CheckRejected, OSError) as exc:
             status = {"available": False, "reason": str(exc)}
         targets[target] = {**status, "kind": "verify", "capability": capability,
-                           "role": role, "receipt": "sandbox"}
+                           "role": role, "receipt": "tool" if not require_sandbox else "sandbox"}
     return targets
 
 
-def run_check(project: Path, target: str) -> dict:
+def _execute_check(root: Path, profile: str, target: str, inputs_sha256: str,
+                   *, runner: Any, scratch: Path | None = None,
+                   config_root: Path | None = None) -> dict:
+    receipts: list[CheckReceipt] = []
+    if profile.startswith("custom:"):
+        spec = load_project_config(config_root or root).checks[target]
+        receipts.append(runner([_binary(spec.argv[0]), *spec.argv[1:]], root / spec.cwd))
+        passed = bool(receipts) and all(item.exit == 0 for item in receipts)
+        return {"profile": profile, "target": target,
+                "status": "pass" if passed else "fail", "inputs_sha256": inputs_sha256,
+                "receipts": [item.to_dict() for item in receipts]}
+    if profile == "renode":
+        if target != "sim":
+            raise CheckRejected(f"{profile} profile does not provide {target}")
+        expect = (root / "sim.expect").read_text().strip()
+        if not expect:
+            raise CheckRejected("sim.expect is empty")
+        renode_args = [_binary("renode")]
+        if scratch is not None:
+            renode_args.extend(["--config", str(scratch / "renode-config.json")])
+        renode_args.extend(["--console", "--disable-gui", "--plain", "sim.resc"])
+        receipts.append(runner(renode_args, root))
+        output = receipts[-1].output
+        passed = (receipts[-1].exit == 0 and expect in output
+                  and "There was an error executing command" not in output)
+        return {"profile": profile, "target": target,
+                "status": "pass" if passed else "fail", "inputs_sha256": inputs_sha256,
+                "receipts": [item.to_dict() for item in receipts]}
+    if profile in {"cmake-c", "cmake-arm"}:
+        if profile == "cmake-arm":
+            _binary("arm-none-eabi-gcc")
+        cmake = _binary("cmake")
+        receipts.append(runner([cmake, "-S", ".", "-B", "build",
+                                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"], root))
+        if receipts[-1].exit == 0:
+            database = json.loads((root / "build" / "compile_commands.json").read_text())
+            if profile == "cmake-arm" and not any(
+                "arm-none-eabi" in entry.get("command", "") for entry in database
+            ):
+                raise CheckRejected("ARM CMake profile did not select an ARM cross compiler")
+            if target == "lint":
+                sources = sorted({
+                    str(Path(entry["file"]).resolve().relative_to(root))
+                    for entry in database
+                    if Path(entry["file"]).suffix == ".c"
+                    and (root == Path(entry["file"]).resolve() or root in Path(entry["file"]).resolve().parents)
+                })
+                if not sources:
+                    raise CheckRejected("CMake compile database contains no C sources")
+                receipts.append(runner([_binary("clang-tidy"), "-p", "build",
+                                        "--checks=clang-analyzer-*,bugprone-*",
+                                        "--warnings-as-errors=*", *_clang_tidy_sdk_args(),
+                                        *sources], root))
+            else:
+                receipts.append(runner([cmake, "--build", "build"], root))
+    elif profile == "python":
+        if target != "test":
+            raise CheckRejected(f"{profile} profile does not provide {target}")
+        start_dir = "tests" if (root / "tests").is_dir() else "."
+        receipts.append(runner([_binary("python3"), "-m", "unittest", "discover", "-s", start_dir], root))
+    elif profile == "go":
+        go = _binary("go")
+        cmd = {"test": [go, "test", "./..."], "lint": [go, "vet", "./..."], "build": [go, "build", "./..."]}[target]
+        receipts.append(runner(cmd, root))
+    elif profile == "rust":
+        cargo = _binary("cargo")
+        cmd = {"test": [cargo, "test"], "lint": [cargo, "clippy"], "build": [cargo, "check"]}[target]
+        receipts.append(runner(cmd, root))
+    else:
+        if target != "test":
+            raise CheckRejected(f"{profile} profile does not provide {target}")
+        receipts.append(runner([_binary("node"), "--test"], root))
+    passed = bool(receipts) and all(item.exit == 0 for item in receipts)
+    if target == "test" and profile == "python":
+        count = re.search(r"Ran (\d+) tests?", receipts[-1].output)
+        passed = passed and count is not None and int(count.group(1)) > 0
+    if target == "test" and profile == "node":
+        count = re.search(r"(?:^|\n)(?:# )?tests? (\d+)", receipts[-1].output)
+        passed = passed and count is not None and int(count.group(1)) > 0
+    return {"profile": profile, "target": target,
+            "status": "pass" if passed else "fail", "inputs_sha256": inputs_sha256,
+            "receipts": [item.to_dict() for item in receipts]}
+
+
+def run_check(project: Path, target: str, *, in_place: bool = False) -> dict:
     project = Path(project).resolve()
-    profile = check_profile(project, target)
+    profile = check_profile(project, target, require_sandbox=not in_place)
+    if in_place and profile != "renode":
+        inputs_sha256 = check_inputs_digest(project, target)
+        return _execute_check(project, profile, target, inputs_sha256, runner=_run_in_place)
     with tempfile.TemporaryDirectory(prefix="cybertron-check-") as temporary:
         scratch = Path(temporary).resolve()
         copy = scratch / "project"
         _copy_project(project, copy, target)
         inputs_sha256 = check_inputs_digest(copy, target)
-        receipts: list[CheckReceipt] = []
-        if profile.startswith("custom:"):
-            spec = load_project_config(project).checks[target]
-            receipts.append(_run([_binary(spec.argv[0]), *spec.argv[1:]], copy / spec.cwd, scratch))
-            passed = bool(receipts) and all(item.exit == 0 for item in receipts)
-            return {"profile": profile, "target": target,
-                    "status": "pass" if passed else "fail", "inputs_sha256": inputs_sha256,
-                    "receipts": [item.to_dict() for item in receipts]}
-        if profile == "renode":
-            if target != "sim":
-                raise CheckRejected(f"{profile} profile does not provide {target}")
-            expect = (copy / "sim.expect").read_text().strip()
-            if not expect:
-                raise CheckRejected("sim.expect is empty")
-            receipts.append(_run([_binary("renode"), "--config",
-                                  str(scratch / "renode-config.json"),
-                                  "--console", "--disable-gui", "--plain", "sim.resc"],
-                                 copy, scratch))
-            output = receipts[-1].output
-            passed = (receipts[-1].exit == 0 and expect in output
-                      and "There was an error executing command" not in output)
-            return {"profile": profile, "target": target,
-                    "status": "pass" if passed else "fail", "inputs_sha256": inputs_sha256,
-                    "receipts": [item.to_dict() for item in receipts]}
-        if profile in {"cmake-c", "cmake-arm"}:
-            if profile == "cmake-arm":
-                _binary("arm-none-eabi-gcc")
-            cmake = _binary("cmake")
-            receipts.append(_run([cmake, "-S", ".", "-B", "build",
-                                  "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"], copy, scratch))
-            if receipts[-1].exit == 0:
-                database = json.loads((copy / "build" / "compile_commands.json").read_text())
-                if profile == "cmake-arm" and not any(
-                    "arm-none-eabi" in entry.get("command", "") for entry in database
-                ):
-                    raise CheckRejected("ARM CMake profile did not select an ARM cross compiler")
-                if target == "lint":
-                    sources = sorted({str(Path(entry["file"]).resolve().relative_to(copy))
-                                      for entry in database if Path(entry["file"]).suffix == ".c"})
-                    if not sources:
-                        raise CheckRejected("CMake compile database contains no C sources")
-                    receipts.append(_run([_binary("clang-tidy"), "-p", "build",
-                                          "--checks=clang-analyzer-*,bugprone-*",
-                                          "--warnings-as-errors=*", *_clang_tidy_sdk_args(),
-                                          *sources], copy, scratch))
-                else:
-                    receipts.append(_run([cmake, "--build", "build"], copy, scratch))
-        elif profile == "python":
-            if target != "test":
-                raise CheckRejected(f"{profile} profile does not provide {target}")
-            start_dir = "tests" if (copy / "tests").is_dir() else "."
-            receipts.append(_run([_binary("python3"), "-m", "unittest", "discover", "-s", start_dir], copy, scratch))
-        elif profile == "go":
-            go = _binary("go")
-            cmd = {"test": [go, "test", "./..."], "lint": [go, "vet", "./..."], "build": [go, "build", "./..."]}[target]
-            receipts.append(_run(cmd, copy, scratch))
-        elif profile == "rust":
-            cargo = _binary("cargo")
-            cmd = {"test": [cargo, "test"], "lint": [cargo, "clippy"], "build": [cargo, "check"]}[target]
-            receipts.append(_run(cmd, copy, scratch))
-        else:
-            if target != "test":
-                raise CheckRejected(f"{profile} profile does not provide {target}")
-            receipts.append(_run([_binary("node"), "--test"], copy, scratch))
-        passed = bool(receipts) and all(item.exit == 0 for item in receipts)
-        if target == "test" and profile == "python":
-            count = re.search(r"Ran (\d+) tests?", receipts[-1].output)
-            passed = passed and count is not None and int(count.group(1)) > 0
-        if target == "test" and profile == "node":
-            count = re.search(r"(?:^|\n)(?:# )?tests? (\d+)", receipts[-1].output)
-            passed = passed and count is not None and int(count.group(1)) > 0
-        return {"profile": profile, "target": target,
-                "status": "pass" if passed else "fail", "inputs_sha256": inputs_sha256,
-                "receipts": [item.to_dict() for item in receipts]}
+        return _execute_check(copy, profile, target, inputs_sha256,
+                              runner=lambda argv, cwd: _run(argv, cwd, scratch),
+                              scratch=scratch, config_root=project)

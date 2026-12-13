@@ -11,6 +11,7 @@ EXPECTED_TOOLS = (
     "cy_runs",
     "cy_resume",
     "cy_new_run",
+    "cy_cancel",
     "cy_capabilities",
     "cy_ask",
     "cy_escalate",

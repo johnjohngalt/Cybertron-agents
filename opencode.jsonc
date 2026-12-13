@@ -35,6 +35,11 @@
           "effect": "allow"
         },
         {
+          "action": "cy_cancel",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
           "action": "cy_runs",
           "resource": "*",
           "effect": "allow"

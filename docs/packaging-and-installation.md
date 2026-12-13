@@ -1,6 +1,6 @@
 # 安装、升级与排查
 
-当前公开版本为 **0.11.2**。[GitHub Release](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.11.2) · [npm](https://www.npmjs.com/package/cybertron-agents/v/0.11.2) · [PyPI](https://pypi.org/project/cybertron-agents/0.11.2/)
+当前版本为 **0.12.0**。[GitHub Release](https://github.com/zhiwenC125/Cybertron-agents/releases/tag/v0.12.0) · [npm](https://www.npmjs.com/package/cybertron-agents/v/0.12.0) · [PyPI](https://pypi.org/project/cybertron-agents/0.12.0/)
 
 ## 选择一种安装方式
 
@@ -9,15 +9,15 @@
 ### npm
 
 ```bash
-npx -y cybertron-agents@0.11.2 init --dry-run
-npx -y cybertron-agents@0.11.2 init --apply
-npx -y cybertron-agents@0.11.2 doctor --global
+npx -y cybertron-agents@0.12.0 init --dry-run
+npx -y cybertron-agents@0.12.0 init --apply
+npx -y cybertron-agents@0.12.0 doctor --global
 ```
 
-用 `npx` 时，后续子命令也带 `npx -y cybertron-agents@0.11.2`。若需要直接运行 `cybertron` 或挂载 DeepSeek Harness 插件，推荐全局安装：
+用 `npx` 时，后续子命令也带 `npx -y cybertron-agents@0.12.0`。若需要直接运行 `cybertron` 或挂载 DeepSeek Harness 插件，推荐全局安装：
 
 ```bash
-npm install -g cybertron-agents@0.11.2
+npm install -g cybertron-agents@0.12.0
 cybertron --version
 cybertron init --global --apply
 ```
@@ -25,7 +25,7 @@ cybertron init --global --apply
 ### pipx
 
 ```bash
-pipx install cybertron-agents==0.11.2
+pipx install cybertron-agents==0.12.0
 pipx ensurepath
 # 重新打开终端后执行下面两条命令
 cybertron init --apply
@@ -37,8 +37,8 @@ cybertron doctor --global
 ### GitHub Release
 
 ```bash
-curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.11.2/install.sh -o install.sh
-curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.11.2/SHA256SUMS -o SHA256SUMS
+curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.12.0/install.sh -o install.sh
+curl -fsSL https://github.com/zhiwenC125/Cybertron-agents/releases/download/v0.12.0/SHA256SUMS -o SHA256SUMS
 awk '$2 == "install.sh"' SHA256SUMS | shasum -a 256 -c -
 bash install.sh --dry-run
 bash install.sh --apply
@@ -56,7 +56,7 @@ bash install.sh --apply
 
 ## 模型与首次启动
 
-运行 `cybertron models setup`，按提示设置十三角色的模型。可用 `models show` 查看映射、`models doctor` 核对加载、`models rollback` 恢复上一版。npm 用户以 `npx -y cybertron-agents@0.11.2` 代替 `cybertron`，Shell 用户用安装器给出的启动器路径。
+运行 `cybertron models setup`，按提示设置十三角色的模型。可用 `models show` 查看映射、`models doctor` 核对加载、`models rollback` 恢复上一版。npm 用户以 `npx -y cybertron-agents@0.12.0` 代替 `cybertron`，Shell 用户用安装器给出的启动器路径。
 
 OpenCode 负责模型认证。Cybertron 的模型配置保存模型 ID，提供方 API Key 通过 OpenCode 或对应环境变量配置。兼容 OpenAI API 的自有网关可用 `cybertron models provider-add` 登记。
 
@@ -67,14 +67,14 @@ OpenCode 负责模型认证。Cybertron 的模型配置保存模型 ID，提供�
 使用持久安装入口把随包分发的 `dsh-adapter` 挂载到 DSH：
 
 ```bash
-npm install -g cybertron-agents@0.11.2   # 或 pipx install cybertron-agents==0.11.2 --force
+npm install -g cybertron-agents@0.12.0   # 或 pipx install cybertron-agents==0.12.0 --force
 dsh plugin --profile desktop add "$(cybertron dsh path)"
 ```
 
-Shell 安装器用户可使用 `"${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/cybertron" dsh path`。安装后重启 DSH，在新会话中选择 **`Cybertron`** 预设即可调度全部 13 个天尊与 17 个 `cy_*` 工具。[DSH 架构与能力说明](../cybertron/dsh_adapter/docs/DETAIL.md)
+Shell 安装器用户可使用 `"${XDG_CONFIG_HOME:-$HOME/.config}/opencode/bin/cybertron" dsh path`。安装后重启 DSH，在新会话中选择 **`Cybertron`** 预设即可调度全部 13 个天尊与全量 `cy_*` 工具（含 `cy_cancel`）。[DSH 架构与能力说明](../cybertron/dsh_adapter/docs/DETAIL.md)
 
 ## OpenCode 升级与排查
 
-1. 在原安装渠道更新 CLI，再用同一个安装位置运行 `init --apply`（例如 `npm install -g cybertron-agents@0.11.2 && cybertron init --global --apply`，pipx 用户先执行 `pipx upgrade cybertron-agents`）。
+1. 在原安装渠道更新 CLI，再用同一个安装位置运行 `init --apply`（例如 `npm install -g cybertron-agents@0.12.0 && cybertron init --global --apply`，pipx 用户先执行 `pipx upgrade cybertron-agents`）。
 2. 重启 OpenCode，在目标项目运行 `opencode2 debug config` 与 `opencode2 debug agents --standalone`，核对角色和插件的实际加载状态。
 3. 若只看到基础 OpenCode 角色，核对 `doctor` 所指安装位置、项目配置的覆盖项，以及宿主是否禁用了 Cybertron 插件。能看到角色只能证明提示词已加载；需要验证执行闭环时，请运行一次隔离项目的最小用例。[维护者发布流程](../RELEASE.md)

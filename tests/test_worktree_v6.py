@@ -31,6 +31,8 @@ class WorktreeV6Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()
             _init_repo(project)
+            (project / ".cybertron").mkdir(parents=True, exist_ok=True)
+            (project / ".cybertron" / "project.json").write_text('{"governance_mode": "strict"}', encoding="utf-8")
             bridge = V6HostBridge(project)
             state = bridge.plan([
                 {
@@ -196,6 +198,45 @@ class WorktreeV6Tests(unittest.TestCase):
                 }, "ses-plain", objective="Plain")
                 pb = plain_bridge.before(plain_state["run_id"], "w1", "solus-prime", plain_state["card"], "call-p1")
                 self.assertNotIn("worktree_path", pb)
+
+    def test_parallel_solus_nodes_with_colliding_sanitized_ids_keep_distinct_worktrees(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            _init_repo(project)
+            bridge = V6HostBridge(project)
+            long_prefix = "solus-feature-implementation-module-boundary-check"
+            long_id_1 = f"{long_prefix}-part-one"
+            long_id_2 = f"{long_prefix}-part-two"
+            state = bridge.plan([
+                {
+                    "node_id": "feat:auth", "kind": "task", "capability": "code.write", "role": "solus-prime",
+                    "objective": "Update a.py", "write_scope": ["src/a.py"],
+                },
+                {
+                    "node_id": "feat/auth", "kind": "task", "capability": "code.write", "role": "solus-prime",
+                    "objective": "Update b.py", "write_scope": ["src/b.py"],
+                },
+                {
+                    "node_id": long_id_1, "kind": "task", "capability": "code.write", "role": "solus-prime",
+                    "objective": "Update c.py", "write_scope": ["src/c.py"],
+                },
+                {
+                    "node_id": long_id_2, "kind": "task", "capability": "code.write", "role": "solus-prime",
+                    "objective": "Update d.py", "write_scope": ["src/d.py"],
+                },
+            ], "ses-wt-collide", objective="Colliding node IDs", slug="wt-collide")
+
+            nodes_by_id = {n["node_id"]: n for n in state["nodes"]}
+            b1 = bridge.before(state["run_id"], "feat:auth", "solus-prime", nodes_by_id["feat:auth"]["card"], "c1")
+            b2 = bridge.before(state["run_id"], "feat/auth", "solus-prime", nodes_by_id["feat/auth"]["card"], "c2")
+            b3 = bridge.before(state["run_id"], long_id_1, "solus-prime", nodes_by_id[long_id_1]["card"], "c3")
+            b4 = bridge.before(state["run_id"], long_id_2, "solus-prime", nodes_by_id[long_id_2]["card"], "c4")
+
+            paths = [Path(b["worktree_path"]) for b in (b1, b2, b3, b4)]
+            self.assertEqual(len(set(paths)), 4)
+            for wt in paths:
+                self.assertTrue(wt.is_dir())
+                self.assertLessEqual(len(wt.name), 48)
 
 
 if __name__ == "__main__":

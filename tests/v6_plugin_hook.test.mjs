@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules, outsideProject, toolPath, runIsTerminal, reviewerPathDenied } from '../cybertron/v6_plugin/hook_logic.mjs';
+import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules, outsideProject, toolPath, runIsTerminal, reviewerPathDenied, createCircuitBreaker, inferGrantKinds, isDangerousCommand, directLightPermissionRules, defaultGrantMode } from '../cybertron/v6_plugin/hook_logic.mjs';
 
 test('native card binds node, capability, scope, role, and call', () => {
   assert.deepEqual(nativeDispatch({ input: { description: '[n1] doc.write | notes.md', agentID: 'alpha-trion' },
@@ -89,9 +89,52 @@ test('only a completed run frees the session for a new plan', () => {
   assert.equal(runIsTerminal({ status: 'running' }), false);
   assert.equal(runIsTerminal({ status: 'blocked' }), false);
   assert.equal(runIsTerminal({ status: 'superseded' }), true);
+  assert.equal(runIsTerminal({ status: 'cancelled' }), true);
   assert.equal(runIsTerminal(null), false);
   assert.equal(reviewerPathDenied('.env'), true);
   assert.equal(reviewerPathDenied('.ssh/id_rsa'), true);
   assert.equal(reviewerPathDenied('.git/config'), true);
   assert.equal(reviewerPathDenied('services/auth/a.py'), false);
+});
+
+test('runtime circuit breaker trips on identical and consecutive failures and resets on success', () => {
+  const cb = createCircuitBreaker({ maxIdentical: 2, maxConsecutive: 4 });
+  cb.check('s1', 'edit', { path: 'src/a.py' });
+  cb.recordFailure('s1', 'edit', { path: 'src/a.py' });
+  cb.recordFailure('s1', 'edit', { path: 'src/a.py' });
+  assert.throws(() => cb.check('s1', 'edit', { path: 'src/a.py' }), /Circuit Breaker/);
+  cb.recordSuccess('s1');
+  cb.check('s1', 'edit', { path: 'src/a.py' });
+
+  for (let i = 0; i < 4; i++) {
+    cb.recordFailure('s2', 'shell', { command: `cmd-${i}` });
+  }
+  assert.throws(() => cb.check('s2', 'shell', { command: 'cmd-other' }), /Circuit Breaker/);
+
+  // Distinct cy_shell/cy_plan/cy_escalate arguments do not collide on identical signature.
+  cb.recordFailure('s3', 'cy_shell', { commands: [['python3', '-m', 'unittest']] });
+  cb.recordFailure('s3', 'cy_shell', { commands: [['node', '--test']] });
+  cb.check('s3', 'cy_shell', { commands: [['ruff', 'check']] });
+  cb.recordFailure('s4', 'cy_escalate', { node_id: 'n1', kind: 'pkg.install' });
+  cb.recordFailure('s4', 'cy_escalate', { node_id: 'n2', kind: 'vcs.write' });
+  cb.check('s4', 'cy_escalate', { node_id: 'n3', kind: 'deploy' });
+});
+
+test('JS grant inference, dangerous commands, and direct light permission rules match policy', () => {
+  assert.deepEqual(inferGrantKinds('/repo', 'edit', { path: 'src/a.py' }), []);
+  assert.deepEqual(inferGrantKinds('/repo', 'edit', { path: '/etc/hosts' }), ['write.expand']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'npm install zod' }), ['pkg.install']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'git push origin main' }), ['vcs.push']);
+  assert.equal(isDangerousCommand('rm -rf /'), true);
+  assert.equal(isDangerousCommand('git push --force origin main'), true);
+  assert.equal(isDangerousCommand('pytest -q'), false);
+  assert.equal(defaultGrantMode('pkg.install', 'light'), 'run');
+  assert.equal(defaultGrantMode('vcs.push', 'light'), 'once');
+  assert.equal(defaultGrantMode('pkg.install', 'strict'), 'once');
+
+  const rules = directLightPermissionRules({ role: 'solus-prime' });
+  assert.equal(rules.find(r => r.action === 'edit' && r.resource === '*').effect, 'allow');
+  assert.equal(rules.find(r => r.action === 'edit' && r.resource === '.git/**').effect, 'deny');
+  assert.equal(rules.find(r => r.action === 'read' && r.resource === '.env').effect, 'deny');
+  assert.equal(rules.find(r => r.action === 'external_directory').effect, 'ask');
 });

@@ -52,6 +52,18 @@ PRUNED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__",
                          ".parcel-cache", "coverage", ".tox", ".eggs"})
 
 
+_BYTECODE_CACHE_DIRS = frozenset({"__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"})
+_GIT_VOLATILE_SUBTREES = (
+    ".git/objects", ".git/worktrees", ".git/logs", ".git/refs/heads/cybertron",
+)
+
+
+def _is_protected_git_worktree_path(rel: str) -> bool:
+    return rel in {".git/worktrees", ".git/refs/heads/cybertron"} or rel.startswith((
+        ".git/worktrees/", ".git/refs/heads/cybertron/",
+    ))
+
+
 class ScopeGuard:
     """Check a node's actual workspace diff; never follow workspace symlinks."""
 
@@ -131,11 +143,17 @@ class ScopeGuard:
                 if self._host_managed(rel):
                     dirs.remove(name)
                     continue
+                if rel in _GIT_VOLATILE_SUBTREES:
+                    dirs.remove(name)
+                    continue
                 info = path.lstat()
                 if stat.S_ISLNK(info.st_mode):
                     entries[rel] = FileState("symlink", os.readlink(path).encode(), info.st_mode)
                     dirs.remove(name)
                 elif stat.S_ISDIR(info.st_mode):
+                    if ignore is None and name in _BYTECODE_CACHE_DIRS:
+                        dirs.remove(name)
+                        continue
                     entries[rel] = FileState("directory", mode=stat.S_IMODE(info.st_mode))
                     if ignore is None and name in PRUNED_DIRS:
                         # Dependency and cache trees dominate large repositories.
@@ -201,6 +219,8 @@ class ScopeGuard:
         # Remove changed entries first, deepest to shallowest. Symlinked
         # directories are opaque; removing them cannot touch their targets.
         for rel in sorted(rejected, key=lambda value: value.count("/"), reverse=True):
+            if _is_protected_git_worktree_path(rel):
+                continue
             path = self.workspace / rel
             parent = path.parent
             unsafe_parent = False
@@ -220,6 +240,8 @@ class ScopeGuard:
                 path.unlink()
         # Recreate old directories before files. Never write through a symlink.
         for rel in sorted(rejected, key=lambda value: value.count("/")):
+            if _is_protected_git_worktree_path(rel):
+                continue
             state = before.entries.get(rel)
             if state is None:
                 continue

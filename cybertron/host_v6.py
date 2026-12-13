@@ -13,15 +13,17 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .access import (DEFAULT_ACCESS_MODE, hard_denied, is_external_scope, normalize_access_mode,
                      resolve_scope, slugify_title)
@@ -29,7 +31,7 @@ from .graph import GraphRejected, PlanGraph, PlanNode, _scope_allowed
 from .authority import can_escalate, denied_for_reviewer
 from .fenced_shell import ShellRejected, run_fenced_shell
 from .gates import Risk, diff_facts, diff_preview, risk_floor
-from .grants import (GRANT_KINDS, MAX_TTL_SECONDS, GrantRejected, binding_hash,
+from .grants import (GRANT_KINDS, IRREVERSIBLE_KINDS, MAX_TTL_SECONDS, GrantRejected, binding_hash,
                      clamp_ttl, covers, normalize_constraints, normalize_kind,
                      normalize_scope)
 from .intent import Intent, IntentRejected, coverage
@@ -45,7 +47,8 @@ from .learning import (TemplateRejected, distill_template, instantiate, is_reque
                        list_templates, load_template, request_class_of, save_template)
 from .metrics import MetricsError, collect, render_panel, run_metrics, summarize, template_summary
 from .profiles import (CHECK_TARGETS, PROFILE_TOOLS, CheckRejected, available_check_targets,
-                       check_inputs_digest, detect_profile, run_check, verification_tools)
+                       check_inputs_digest, detect_profile, has_discoverable_python_tests,
+                       run_check, verification_tools)
 from .scope_guard import FileState, ScopeGuard, Snapshot
 from .scheduler_v6 import affected_subgraph, dispatchable, scopes_overlap
 from .worktree import (WorktreeError, commit_worktree_changes, create_worktree,
@@ -66,13 +69,32 @@ class PlanValidationError(HostBridgeError):
         ))
 
 
+_LOCK_STATE = threading.local()
+_STRICT_ONCE_KINDS = frozenset({"device", "deploy", "vcs.push", "dangerous.confirm"})
+
+
 def _serialized(method):
-    """Serialize run mutations across plugin bridge processes."""
+    """Serialize run mutations across plugin bridge processes (re-entrant per thread)."""
     @wraps(method)
     def locked(self, run_id, *args, **kwargs):
-        with (self._dir(run_id) / ".lock").open("a") as lock:
+        lock_path = str(self._dir(run_id) / ".lock")
+        held = getattr(_LOCK_STATE, "held", None)
+        if held is None:
+            held = {}
+            _LOCK_STATE.held = held
+        if held.get(lock_path, 0) > 0:
+            held[lock_path] += 1
+            try:
+                return method(self, run_id, *args, **kwargs)
+            finally:
+                held[lock_path] -= 1
+        with Path(lock_path).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return method(self, run_id, *args, **kwargs)
+            held[lock_path] = 1
+            try:
+                return method(self, run_id, *args, **kwargs)
+            finally:
+                held.pop(lock_path, None)
     return locked
 
 
@@ -152,6 +174,15 @@ def _decode(data: bytes) -> Snapshot:
                      for name, value in raw.items()})
 
 
+_RISK_ORDER = {
+    "document": 0,
+    "code": 1,
+    "interface": 2,
+    "firmware": 3,
+    "device": 4,
+}
+
+
 class V6HostBridge:
     def __init__(self, project: Path) -> None:
         self.project = Path(project).resolve()
@@ -160,28 +191,74 @@ class V6HostBridge:
             raise HostBridgeError("run storage may not be a symlink")
 
     def _dir(self, run_id: str) -> Path:
+        if not isinstance(run_id, str) or not run_id:
+            raise HostBridgeError("invalid run ID")
+        canonical: str | None = None
         try:
-            if str(uuid.UUID(run_id)) != run_id:
-                raise ValueError("noncanonical run ID")
-        except (TypeError, ValueError) as exc:
-            raise HostBridgeError("invalid run ID") from exc
-        direct = self.runs / run_id
-        if direct.is_dir() and not direct.is_symlink():
-            return direct
+            canonical = str(uuid.UUID(run_id))
+            if canonical == run_id:
+                direct = self.runs / run_id
+                if direct.is_dir() and not direct.is_symlink():
+                    return direct
+        except (TypeError, ValueError):
+            canonical = None
         if self.runs.is_dir() and not self.runs.is_symlink():
-            for candidate in self.runs.iterdir():
-                if candidate.is_symlink() or not candidate.is_dir():
-                    continue
-                metadata = candidate / "run.json"
-                if not metadata.is_file() or metadata.is_symlink():
-                    continue
-                try:
-                    data = json.loads(metadata.read_text())
-                except (OSError, ValueError):
-                    continue
-                if data.get("run_id") == run_id:
-                    return candidate
-        raise HostBridgeError("run does not exist or is unsafe")
+            if canonical is not None:
+                for candidate in self.runs.iterdir():
+                    if candidate.is_symlink() or not candidate.is_dir():
+                        continue
+                    metadata = candidate / "run.json"
+                    if not metadata.is_file() or metadata.is_symlink():
+                        continue
+                    try:
+                        data = json.loads(metadata.read_text())
+                    except (OSError, ValueError):
+                        continue
+                    if data.get("run_id") == canonical:
+                        return candidate
+                raise HostBridgeError("run does not exist or is unsafe")
+            if "/" not in run_id and "\\" not in run_id and ".." not in run_id:
+                direct_slug = self.runs / run_id
+                metadata = direct_slug / "run.json"
+                if (direct_slug.is_dir() and not direct_slug.is_symlink()
+                        and metadata.is_file() and not metadata.is_symlink()):
+                    return direct_slug
+            if re.fullmatch(r"[0-9a-fA-F]{8}[0-9a-fA-F-]*", run_id):
+                prefix = run_id.lower()
+                matches: list[Path] = []
+                for candidate in self.runs.iterdir():
+                    if candidate.is_symlink() or not candidate.is_dir():
+                        continue
+                    metadata = candidate / "run.json"
+                    if not metadata.is_file() or metadata.is_symlink():
+                        continue
+                    try:
+                        data = json.loads(metadata.read_text())
+                    except (OSError, ValueError):
+                        continue
+                    cand_id = data.get("run_id")
+                    if isinstance(cand_id, str) and cand_id.lower().startswith(prefix):
+                        matches.append(candidate)
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    raise HostBridgeError("ambiguous run ID prefix")
+                raise HostBridgeError("run does not exist or is unsafe")
+        if canonical is not None:
+            raise HostBridgeError("run does not exist or is unsafe")
+        raise HostBridgeError("invalid run ID")
+
+    def _canonical_run_id(self, run_id: str) -> str:
+        run_dir = self._dir(run_id)
+        metadata = run_dir / "run.json"
+        if metadata.is_file() and not metadata.is_symlink():
+            try:
+                stored = json.loads(metadata.read_text()).get("run_id")
+                if isinstance(stored, str) and stored:
+                    return stored
+            except (OSError, ValueError):
+                pass
+        return run_id
 
     @staticmethod
     def _card(node: PlanNode) -> str:
@@ -234,10 +311,11 @@ class V6HostBridge:
     def _grant_time(value: str) -> datetime:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
+    @_serialized
     def grant_request(self, run_id: str, node_id: str, kind: str,
                       scope: dict | None = None, constraints: dict | None = None,
                       reason: str = "", ttl_seconds: int | None = None,
-                      mode: str = "once") -> dict:
+                      mode: str | None = None) -> dict:
         self._dir(run_id)
         try:
             kind = normalize_kind(kind)
@@ -246,8 +324,18 @@ class V6HostBridge:
             ttl = clamp_ttl(ttl_seconds)
         except GrantRejected as exc:
             raise HostBridgeError(str(exc)) from exc
+        cfg = self._project_config()
+        if mode is None:
+            mode = "once" if (kind in IRREVERSIBLE_KINDS or cfg.is_strict) else "run"
         if mode not in {"once", "run", "standing"}:
             raise HostBridgeError("grant mode must be once, run, or standing")
+        if mode == "standing" and (cfg.is_strict or kind in _STRICT_ONCE_KINDS):
+            raise HostBridgeError(
+                f"{kind} cannot use standing grants"
+                if kind in _STRICT_ONCE_KINDS else
+                "strict governance mode forbids standing grants")
+        if kind in _STRICT_ONCE_KINDS and cfg.is_strict and mode != "once":
+            raise HostBridgeError(f"strict governance mode requires once grant for {kind}")
         if not (node_id == "*" and kind == "dangerous.confirm"):
             graph = self._graph(run_id)
             if not isinstance(node_id, str) or node_id not in graph.nodes:
@@ -264,6 +352,7 @@ class V6HostBridge:
                 "kind": kind, "status": "pending", "scope": scope,
                 "constraints": constraints, "ttl_seconds": ttl, "mode": mode}
 
+    @_serialized
     def grant_approve(self, run_id: str, request_id: str, *,
                       approver: str = "human", via: str = "host",
                       mode: str | None = None, ttl_seconds: int | None = None) -> dict:
@@ -285,6 +374,15 @@ class V6HostBridge:
         mode = mode or requested.get("mode", "once")
         if mode not in {"once", "run", "standing"}:
             raise HostBridgeError("grant mode must be once, run, or standing")
+        cfg = self._project_config()
+        kind = requested["grant_kind"]
+        if mode == "standing" and (cfg.is_strict or kind in _STRICT_ONCE_KINDS):
+            raise HostBridgeError(
+                f"{kind} cannot use standing grants"
+                if kind in _STRICT_ONCE_KINDS else
+                "strict governance mode forbids standing grants")
+        if kind in _STRICT_ONCE_KINDS and cfg.is_strict and mode != "once":
+            raise HostBridgeError(f"strict governance mode requires once grant for {kind}")
         try:
             ttl = clamp_ttl(ttl_seconds if ttl_seconds is not None
                             else requested.get("ttl_seconds"))
@@ -314,6 +412,7 @@ class V6HostBridge:
         self._append(run_id, "grant.granted", **payload)
         return {**grant, "status": "active", "uses": 0}
 
+    @_serialized
     def grant_deny(self, run_id: str, request_id: str, reason: str = "") -> dict:
         events = self.events(run_id)
         requested = next((event for event in events
@@ -325,9 +424,13 @@ class V6HostBridge:
                and event.get("request_id") == request_id for event in events):
             raise HostBridgeError("grant request already resolved")
         self._append(run_id, "grant.denied", request_id=request_id,
+                     node_id=requested.get("node_id"),
+                     grant_kind=requested.get("grant_kind"),
                      reason=(reason or "")[:500])
-        return {"request_id": request_id, "status": "denied", "reason": reason}
+        return {"request_id": request_id, "node_id": requested.get("node_id"),
+                "kind": requested.get("grant_kind"), "status": "denied", "reason": reason}
 
+    @_serialized
     def grant_revoke(self, run_id: str, grant_id: str, reason: str = "") -> dict:
         existing = next((grant for grant in self.grants(run_id)
                          if grant["grant_id"] == grant_id), None)
@@ -404,6 +507,7 @@ class V6HostBridge:
                 return grant
         return None
 
+    @_serialized
     def consume_grant(self, run_id: str, grant_id: str, node_id: str,
                       call_id: str | None = None) -> dict:
         grant = next((item for item in self.active_grants(run_id)
@@ -509,6 +613,7 @@ class V6HostBridge:
                    node_ids: list[str | None], *, call_id: str | None = None,
                    diagnostic: bool = False, inline: bool = False,
                    project_root: Path | None = None) -> dict:
+        cfg = self._project_config()
         root = project_root or self.project
         inputs_before = check_inputs_digest(root, target)
         reusable = next((event for event in reversed(self.events(run_id))
@@ -522,8 +627,8 @@ class V6HostBridge:
             result["target"] = target
         else:
             try:
-                result = run_check(root, target)
-            except (CheckRejected, OSError) as exc:
+                result = run_check(root, target, in_place=cfg.in_place_checks)
+            except (CheckRejected, OSError, ValueError) as exc:
                 if not graph.planned_verification:
                     raise
                 result = {"status": "unavailable", "profile": None, "target": target,
@@ -618,10 +723,15 @@ class V6HostBridge:
         write_roots = {}
         for name in PRIME_ROLES:
             roots = effective_write_roots(self.project, name, cfg)
+            if name == "solus-prime" and cfg.allow_code_test_combined:
+                test_roots = tuple(dict.fromkeys(("tests/**", *cfg.test_roots)))
+                roots = tuple(dict.fromkeys((*roots, *test_roots)))
             if roots:
                 write_roots[name] = list(roots)
-        return {"roles": self.capabilities(), "checks": verification_tools(self.project),
+        return {"roles": self.capabilities(),
+                "checks": verification_tools(self.project, require_sandbox=not cfg.in_place_checks),
                 "write_roots": write_roots,
+                "governance_mode": cfg.governance_mode,
                 "project_config": cfg.summary(),
                 "knowledge": read_knowledge_summary(self.project),
                 "reviews": {"review.l1": "micronus-prime", "review.l2": "liege-maximo"},
@@ -713,6 +823,7 @@ class V6HostBridge:
                 raise HostBridgeError(f"satisfies for {node_id!r} must be a string list")
             by_id[node_id].satisfies = tuple(done_ids)
 
+    @_serialized
     def delete_path(self, run_id: str, node_id: str, path: str,
                     *, call_id: str | None = None) -> dict:
         """Delete exactly one declared node path after a dangerous.confirm grant."""
@@ -722,21 +833,79 @@ class V6HostBridge:
         node = graph.nodes.get(node_id)
         if node is None:
             raise HostBridgeError("delete path needs a node in this run")
-        target = Path(path).resolve()
-        allowed = {resolve_scope(scope, self.project) for scope in node.write_scope}
-        if target not in allowed:
-            raise HostBridgeError("delete path is outside the node write_scope")
+        events = self.events(run_id)
+        workspace = self.project
+        if call_id is not None:
+            started = next((event for event in reversed(events)
+                            if event["type"] == "dispatch.started" and event.get("call_id") == call_id), None)
+            if started is not None:
+                if started.get("node_id") != node_id:
+                    raise HostBridgeError("delete call_id does not match node_id")
+                if started.get("worktree_path"):
+                    workspace = Path(started["worktree_path"]).resolve()
+        else:
+            active_wt = next((
+                event["worktree_path"] for event in reversed(events)
+                if event["type"] == "dispatch.started" and event.get("node_id") == node_id
+                and event.get("worktree_path")
+                and not any(end["type"] in _DISPATCH_END_EVENTS and end.get("call_id") == event.get("call_id")
+                            for end in events)
+            ), None)
+            if active_wt:
+                workspace = Path(active_wt).resolve()
+        raw_path = Path(path)
+        target = raw_path.resolve() if raw_path.is_absolute() else (workspace / raw_path).resolve()
+        inside_workspace = target == workspace or workspace in target.parents
+        if inside_workspace and target != workspace:
+            rel = target.relative_to(workspace).as_posix()
+            guard = ScopeGuard(workspace, node.write_scope, access_mode=graph.access_mode,
+                               host_manages_state=True)
+            is_dir_target = target.is_dir() and not target.is_symlink()
+            allowed_in_ws = guard._allowed(rel, is_dir=is_dir_target)
+            if not allowed_in_ws and graph.access_mode == "danger-full-access":
+                allowed_set = {resolve_scope(scope, workspace) for scope in node.write_scope}
+                allowed_in_ws = target in allowed_set
+            if not allowed_in_ws:
+                raise HostBridgeError("delete path is outside the node write_scope")
+        else:
+            allowed_set = {resolve_scope(scope, workspace) for scope in node.write_scope}
+            if target not in allowed_set:
+                raise HostBridgeError("delete path is outside the node write_scope")
         forbidden = {Path("/"), Path.home().resolve(),
-                     Path(self.project).resolve()}
+                     Path(self.project).resolve(), workspace}
         if target in forbidden or any(part in {".git", ".opencode", ".cybertron"}
                                       for part in target.parts):
             raise HostBridgeError("delete path is hard-denied")
         if not self._dispatch_has_grant(run_id, node_id, "dangerous.confirm", call_id):
-            grant = self.check_grant(run_id, node_id, "dangerous.confirm", {})
+            grant = self.check_grant(run_id, node_id, "dangerous.confirm", {"path": str(target)})
             if grant is None:
+                cfg = self._project_config()
+                if cfg.allow_project_delete_without_grant and inside_workspace:
+                    rel = target.relative_to(workspace).as_posix()
+                    if not target.exists() and not target.is_symlink():
+                        self._append(run_id, "delete.absent", node_id=node_id, path=str(target))
+                        return {"status": "absent", "path": str(target)}
+                    tracked = False
+                    if is_git_repo(workspace):
+                        import subprocess
+                        chk = subprocess.run(["git", "ls-files", "--error-unmatch", "--", rel],
+                                             cwd=workspace, capture_output=True, text=True, check=False)
+                        tracked = chk.returncode == 0
+                    if target.is_symlink():
+                        target.unlink()
+                    elif target.is_dir():
+                        shutil.rmtree(target)
+                    else:
+                        target.unlink()
+                    self._append(run_id, "delete.performed", node_id=node_id, path=str(target),
+                                 via="light_reversible")
+                    hint = (f"git checkout -- {rel}" if tracked or not is_git_repo(workspace)
+                            else f"git checkout -- {rel} (untracked file: non-recoverable via git)")
+                    return {"status": "deleted", "path": str(target),
+                            "recoverable_hint": hint}
                 return {"status": "needs_grant", "node_id": node_id,
                         "kind": "dangerous.confirm"}
-            self.consume_grant(run_id, grant["grant_id"], node_id, None)
+            self.consume_grant(run_id, grant["grant_id"], node_id, call_id)
         if not target.exists() and not target.is_symlink():
             self._append(run_id, "delete.absent", node_id=node_id, path=str(target))
             return {"status": "absent", "path": str(target)}
@@ -749,6 +918,37 @@ class V6HostBridge:
         self._append(run_id, "delete.performed", node_id=node_id, path=str(target))
         return {"status": "deleted", "path": str(target)}
 
+    @staticmethod
+    def _gate_scope(kind: str, tool: str, payload: Mapping[str, Any] | str | None,
+                    project: Path) -> dict[str, Any]:
+        if kind == "write.expand" and isinstance(payload, Mapping):
+            raw_path = next((payload.get(k) for k in ("filePath", "file_path", "path", "file")
+                             if isinstance(payload.get(k), str)), None)
+            if raw_path:
+                target = Path(raw_path)
+                resolved = target.resolve() if target.is_absolute() else (Path(project) / target).resolve()
+                return {"paths": [str(resolved)]}
+        command = (payload if isinstance(payload, str)
+                   else (payload.get("command") or payload.get("cmd")) if isinstance(payload, Mapping)
+                   else None)
+        if isinstance(command, str) and command.strip():
+            scope: dict[str, Any] = {
+                "command": command.strip(),
+                "command_sha256": _hash(command.strip().encode()),
+            }
+            if kind == "pkg.install":
+                try:
+                    parts = [tok for tok in shlex.split(command) if not tok.startswith("-")]
+                except ValueError:
+                    parts = []
+                if len(parts) >= 3 and parts[1].lower() in {"install", "i", "add"}:
+                    scope["package"] = parts[2]
+                elif len(parts) >= 2 and parts[0].lower() == "go" and parts[1].lower() in {"get", "install"} and len(parts) >= 3:
+                    scope["package"] = parts[2]
+            return scope
+        return {"tool": tool}
+
+    @_serialized
     def gate_tool(self, run_id: str, node_id: str, tool: str,
                   payload: dict | str | None = None,
                   *, call_id: str | None = None) -> dict:
@@ -762,19 +962,25 @@ class V6HostBridge:
                      if not self._dispatch_has_grant(run_id, node_id, kind, call_id)]
         if not uncovered:
             return {"action": "allow", "kinds": kinds, "dispatch_grant": True}
-        missing = [kind for kind in uncovered
-                   if self.check_grant(run_id, node_id, kind, {}) is None]
+        matched: dict[str, dict] = {}
+        missing: list[str] = []
+        for kind in uncovered:
+            target_scope = self._gate_scope(kind, tool, payload, self.project)
+            grant = self.check_grant(run_id, node_id, kind, target_scope)
+            if grant is None:
+                missing.append(kind)
+            else:
+                matched[kind] = grant
         if missing:
             self._append(run_id, "grant.required", node_id=node_id,
                          kinds=missing, tool=tool, source="inferred")
             return {"action": "needs_grant", "node_id": node_id,
                     "kinds": missing, "tool": tool}
         for kind in uncovered:
-            grant = self.check_grant(run_id, node_id, kind, {})
-            if grant is not None:
-                self.consume_grant(run_id, grant["grant_id"], node_id, None)
+            self.consume_grant(run_id, matched[kind]["grant_id"], node_id, call_id)
         return {"action": "allow", "kinds": kinds}
 
+    @_serialized
     def intercept(self, run_id: str, tool: str, payload: dict | None = None,
                   node_id: str | None = None) -> dict:
         """Apply the full-access execution interceptor before a tool runs."""
@@ -793,7 +999,7 @@ class V6HostBridge:
         if grant is None and node_id is not None:
             # A node-level dangerous.confirm approval covers this node's
             # dangerous action; the command hash is still recorded below.
-            grant = self.check_grant(run_id, node_id, "dangerous.confirm", {})
+            grant = self.check_grant(run_id, node_id, "dangerous.confirm", scope)
         if grant is not None:
             self.consume_grant(run_id, grant["grant_id"], "*", None)
             self._append(run_id, "interceptor.confirmed", tool=tool,
@@ -839,7 +1045,8 @@ class V6HostBridge:
              change_reason: str = "",
              seed_from_run_id: str | None = None,
              planned_verification: bool = False, gates: list[str] | None = None,
-             adaptive_verification: bool = False) -> dict:
+             adaptive_verification: bool = False,
+             require_approval: bool = False) -> dict:
         if not isinstance(host_session_id, str) or not host_session_id:
             raise HostBridgeError("host session ID is required")
         if host not in {"opencode", "dsh"}:
@@ -893,7 +1100,8 @@ class V6HostBridge:
             ]
             self._apply_satisfies_map(node_objects, satisfies_map)
             graph_seed = PlanGraph(node_objects, access_mode=mode, intent=intent_obj,
-                                   extra_write_roots=extra_roots)
+                                   extra_write_roots=extra_roots,
+                                   allow_code_test_combined=cfg.allow_code_test_combined)
         elif template_id is not None:
             try:
                 template = load_template(self.project, template_id)
@@ -908,18 +1116,34 @@ class V6HostBridge:
                 mode = graph_seed.access_mode
             self._apply_satisfies_map(node_objects, satisfies_map)
             graph_seed = PlanGraph(node_objects, access_mode=mode, intent=intent_obj,
-                                   extra_write_roots=extra_roots)
+                                   extra_write_roots=extra_roots,
+                                   allow_code_test_combined=cfg.allow_code_test_combined)
             request_class = request_class or template["request_class"]
         else:
+            raw_nodes = node_data if isinstance(node_data, list) else [node_data]
+            if cfg.is_light:
+                normalized_nodes = []
+                for item in raw_nodes:
+                    if isinstance(item, Mapping):
+                        entry = dict(item)
+                        entry.setdefault("kind", "task")
+                        entry.setdefault("write_scope", [])
+                        entry.setdefault("verifiers", ["scope_guard"])
+                        if not entry.get("acceptance"):
+                            entry["acceptance"] = [str(entry.get("objective") or "Task completed")]
+                        normalized_nodes.append(entry)
+                    else:
+                        normalized_nodes.append(item)
+                raw_nodes = normalized_nodes
             try:
-                node_objects = [PlanNode.from_dict(data) for data in
-                                (node_data if isinstance(node_data, list) else [node_data])]
+                node_objects = [PlanNode.from_dict(data) for data in raw_nodes]
                 self._apply_satisfies_map(node_objects, satisfies_map)
                 graph_seed = PlanGraph(node_objects, access_mode=mode, intent=intent_obj,
-                                       extra_write_roots=extra_roots)
+                                       extra_write_roots=extra_roots,
+                                       allow_code_test_combined=cfg.allow_code_test_combined)
             except (GraphRejected, TypeError) as exc:
                 raise HostBridgeError(str(exc)) from exc
-        graph_seed.adaptive_verification = adaptive_verification and host == "opencode" and mode == "workspace-write"
+        graph_seed.adaptive_verification = adaptive_verification and host in {"opencode", "dsh"} and mode == "workspace-write"
         graph_seed.planned_verification = planned_verification or graph_seed.adaptive_verification
         graph_seed.gates = list(gates or ())
         graph_seed.validate()
@@ -945,20 +1169,24 @@ class V6HostBridge:
         review = self._plan_review(graph_seed, host=host)
         if not review["approved"]:
             raise PlanValidationError(review["blocking"])
-        exact_file = host == "opencode" and self._exact_file(graph_seed)
+        exact_file = host == "opencode" and self._exact_file(graph_seed) and not require_approval
         nodes = [node.to_dict() for node in graph_seed.nodes.values()]
         # A run ID is an identifier, not a secret. The macOS verification
         # sandbox denies /dev/urandom, so uuid4 would make tests fail there.
         run_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
                                 f"{self.project}:{time.time_ns()}:{os.getpid()}:{next(_run_counter)}"))
         title = (session_title or "").strip() or objective.strip()
-        slug = slugify_title(slug or title, fallback="run")
-        directory = self.runs / slug
-        suffix = 2
-        while directory.exists() or directory.is_symlink():
-            directory = self.runs / f"{slug}-{suffix}"
-            suffix += 1
-        directory.mkdir(parents=True, exist_ok=False)
+        base_slug = slugify_title(slug or title, fallback="run")
+        self.runs.mkdir(parents=True, exist_ok=True)
+        suffix = 1
+        while True:
+            slug = base_slug if suffix == 1 else f"{base_slug}-{suffix}"
+            directory = self.runs / slug
+            try:
+                directory.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:
+                suffix += 1
         plan_data = json.dumps(graph_seed.to_dict(), ensure_ascii=False).encode()
         (directory / "plan.json").write_bytes(plan_data)
         (directory / "run.json").write_text(json.dumps({
@@ -970,6 +1198,7 @@ class V6HostBridge:
             "supersedes_run_id": supersedes_run_id,
             "change_reason": change_reason[:500],
             "seed_from_run_id": seed_from_run_id,
+            "require_approval": bool(require_approval),
         }, ensure_ascii=False))
         (directory / "events.jsonl").touch()
         self._append(run_id, "plan.created", node_id=nodes[0]["node_id"] if len(nodes) == 1 else None,
@@ -985,7 +1214,8 @@ class V6HostBridge:
                      parent_run_id=parent_run_id,
                      supersedes_run_id=supersedes_run_id,
                      change_reason=change_reason[:500],
-                     seed_from_run_id=seed_from_run_id)
+                     seed_from_run_id=seed_from_run_id,
+                     require_approval=bool(require_approval))
         self._append(run_id, "plan.reviewed", reviewer="kernel",
                      plan_revision=graph_seed.revision, plan_sha256=_hash(plan_data),
                      approved=True, findings=review["findings"])
@@ -1012,6 +1242,7 @@ class V6HostBridge:
         result["skipped_capabilities"] = list(skip or ())
         result["available_templates"] = self.template_hints(request_class)
         result["access_mode"] = mode
+        result["governance_mode"] = cfg.governance_mode
         result["title"] = title[:200]
         result["slug"] = slug
         return self._publish_plan(result)
@@ -1058,11 +1289,11 @@ class V6HostBridge:
 
         if not graph.nodes:
             add("blocking", "graph.empty", "the plan requires at least one node")
-        tools = verification_tools(self.project) if graph.planned_verification else {}
+        tools = verification_tools(self.project, require_sandbox=not self._project_config().in_place_checks) if graph.planned_verification else {}
         valid_targets = available_check_targets(self.project)
         test_tool = tools.get("test", {})
         python_tests_missing = (test_tool.get("profile") == "python"
-                                and not any((self.project / "tests").rglob("test*.py")))
+                                and not has_discoverable_python_tests(self.project))
         gate_nodes = {"scope_guard": list(graph.nodes.values())}
         _MANIFEST_NAMES = ("pyproject.toml", "requirements", "package.json", "package-lock.json",
                            "pnpm-lock.yaml", "yarn.lock", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum")
@@ -1182,7 +1413,9 @@ class V6HostBridge:
                                      node.node_id in affected_subgraph(graph, other.node_id))
                         if not any(other.capability == "test.write" and other.write_scope for other in producers):
                             add(severity, "check.tests_missing",
-                                "Python test needs a tests/test*.py suite or a dependent test-writing step",
+                                "Python test needs a discoverable test*.py module "
+                                "(under tests/ when that directory exists, otherwise from the project root) "
+                                "or a dependent test-writing step",
                                 node.node_id)
             if node.kind == "review":
                 if graph.planned_verification and (
@@ -1208,11 +1441,13 @@ class V6HostBridge:
         node_ids = list(graph.nodes)
         for index, left_id in enumerate(node_ids):
             left = graph.nodes[left_id]
-            if not left.write_scope:
+            left_scopes = (*left.write_scope, *left.external_scope)
+            if not left_scopes:
                 continue
             for right_id in node_ids[index + 1:]:
                 right = graph.nodes[right_id]
-                if right.write_scope and scopes_overlap(left.write_scope, right.write_scope):
+                right_scopes = (*right.write_scope, *right.external_scope)
+                if right_scopes and scopes_overlap(left_scopes, right_scopes):
                     add("warning", "scope.overlap",
                         f"{left_id} and {right_id} share write scope; the scheduler serializes "
                         "overlapping writers, so verify the dependency order", left_id)
@@ -1282,9 +1517,10 @@ class V6HostBridge:
         return {"approved": not blocking, "blocking": blocking, "findings": findings}
 
     def _adaptive_gates(self, risk: Risk) -> set[str]:
-        """Select native software checks from the detected profile and actual diff."""
+        """Select native software checks from the detected profile, risk, and governance tier."""
         if risk == Risk.DOCUMENT:
             return set()
+        cfg = self._project_config()
         try:
             gates = set(PROFILE_TOOLS[detect_profile(self.project)])
         except CheckRejected:
@@ -1292,55 +1528,103 @@ class V6HostBridge:
         if (self.project / "sim.resc").is_file() and (self.project / "sim.expect").is_file():
             if risk >= Risk.FIRMWARE:
                 gates.add("sim")
-        if risk >= Risk.INTERFACE:
+        if risk >= Risk.FIRMWARE:
             gates.update({"review.l2.full", "accept"})
+        elif risk >= Risk.INTERFACE:
+            if cfg.is_strict:
+                gates.update({"review.l2.full", "accept"})
+            elif cfg.is_standard:
+                gates.add("review.l2.light")
         return gates
 
     def _record_verification_scope(self, run_id: str, current: Snapshot) -> None:
-        """Measure the net diff from each path's first dispatch baseline."""
+        """Aggregate the net verification scope across nodes in the current revision."""
+        events = self.events(run_id)
+        last_revision = max((index for index, event in enumerate(events)
+                             if event["type"] == "plan.revised"), default=-1)
+        rev_events = events[last_revision + 1:]
+        latest_by_node: dict[str, dict] = {}
         original: dict[str, FileState] = {}
         owners: dict[str, str] = {}
         external: dict[str, tuple[str, int]] = {}
-        started: dict[str, str] = {}
-        for event in self.events(run_id):
+        started_by_node: dict[str, dict] = {}
+        for event in rev_events:
             node_id = event.get("node_id")
-            if event["type"] == "dispatch.started":
-                started[node_id] = event["call_id"]
-            if event["type"] != "gate.required":
-                continue
+            if event["type"] == "dispatch.started" and node_id:
+                started_by_node[node_id] = event
+            elif event["type"] == "gate.required" and node_id:
+                latest_by_node[node_id] = event
+
+        max_risk = Risk.DOCUMENT
+        merged_paths: set[str] = set()
+        merged_node_ids: set[str] = set()
+        merged_code_nodes: set[str] = set()
+        total_lines = 0
+        has_worktree_node = any(
+            started_by_node.get(nid, {}).get("worktree_path")
+            for nid in latest_by_node
+        )
+
+        for node_id, event in latest_by_node.items():
             paths = event.get("changed_paths", ())
-            first_paths = [path for path in paths if not Path(path).is_absolute() and path not in owners]
-            if first_paths:
-                call_id = event.get("call_id") or started[node_id]
-                baseline = _decode(self._snapshot_path(run_id, call_id).read_bytes())
-                original.update({path: baseline.entries[path] for path in first_paths if path in baseline.entries})
-            for path in paths:
-                if Path(path).is_absolute():
-                    external[path] = (node_id, event["changed_lines"])
-                else:
-                    owners[path] = node_id
+            node_risk_name = str(event.get("risk") or "document").lower()
+            node_risk = getattr(Risk, node_risk_name.upper(), Risk.DOCUMENT)
+            if _RISK_ORDER.get(node_risk.name.lower(), 0) > _RISK_ORDER.get(max_risk.name.lower(), 0):
+                max_risk = node_risk
+            merged_paths.update(paths)
+            if paths:
+                merged_node_ids.add(node_id)
+                if any(Path(p).suffix not in {".md", ".txt"} for p in paths):
+                    merged_code_nodes.add(node_id)
+            total_lines += int(event.get("changed_lines") or 0)
+            if not started_by_node.get(node_id, {}).get("worktree_path"):
+                first_paths = [path for path in paths if not Path(path).is_absolute() and path not in owners]
+                if first_paths:
+                    call_id = event.get("call_id") or started_by_node[node_id]["call_id"]
+                    snap_path = self._snapshot_path(run_id, call_id)
+                    if snap_path.is_file():
+                        baseline = _decode(snap_path.read_bytes())
+                        original.update({path: baseline.entries[path] for path in first_paths if path in baseline.entries})
+                for path in paths:
+                    if Path(path).is_absolute():
+                        external[path] = (node_id, int(event.get("changed_lines") or 0))
+                    else:
+                        owners[path] = node_id
 
         cfg = self._project_config()
-        facts = diff_facts(Snapshot(original), Snapshot({
-            path: current.entries[path] for path in owners if path in current.entries
-        }), code_roots=cfg.code_roots, test_roots=cfg.test_roots)
-        risk, _ = risk_floor(facts)
-        if not facts.paths and external and all(Path(path).suffix in {".md", ".txt"}
-                                                 for path in external):
-            risk = Risk.DOCUMENT
-        if external and (any(Path(path).suffix not in {".md", ".txt"} for path in external)
-                         or facts.changed_lines + sum(lines for _, lines in external.values()) > 200):
-            risk = max(risk, Risk.INTERFACE)
-        if not facts.paths and not external:
-            risk = Risk.DOCUMENT
-        node_ids = {owners[path] for path in facts.paths}
-        node_ids.update(node_id for node_id, _ in external.values())
-        code_nodes = {owners[path] for path in facts.paths if not path.endswith(".md")}
-        code_nodes.update(node_id for path, (node_id, _) in external.items()
-                          if Path(path).suffix not in {".md", ".txt"})
+        if has_worktree_node:
+            facts = diff_facts(Snapshot({}), Snapshot({}), code_roots=cfg.code_roots, test_roots=cfg.test_roots)
+            risk = max_risk
+            out_paths = sorted(merged_paths)
+            out_lines = total_lines
+            node_ids = merged_node_ids
+            code_nodes = merged_code_nodes
+        else:
+            facts = diff_facts(Snapshot(original), Snapshot({
+                path: current.entries[path] for path in owners if path in current.entries
+            }), code_roots=cfg.code_roots, test_roots=cfg.test_roots)
+            risk, _ = risk_floor(facts)
+            if _RISK_ORDER.get(max_risk.name.lower(), 0) > _RISK_ORDER.get(risk.name.lower(), 0):
+                risk = max_risk
+            if not facts.paths and external and all(Path(path).suffix in {".md", ".txt"} for path in external):
+                risk = max(risk, Risk.DOCUMENT)
+            if external and (any(Path(path).suffix not in {".md", ".txt"} for path in external)
+                             or facts.changed_lines + sum(lines for _, lines in external.values()) > 200):
+                risk = max(risk, Risk.INTERFACE)
+            if not facts.paths and not external and not merged_paths:
+                risk = Risk.DOCUMENT
+            node_ids = {owners[path] for path in facts.paths} | merged_node_ids
+            node_ids.update(node_id for node_id, _ in external.values())
+            code_nodes = ({owners[path] for path in facts.paths if not path.endswith(".md")}
+                          | merged_code_nodes)
+            code_nodes.update(node_id for path, (node_id, _) in external.items()
+                              if Path(path).suffix not in {".md", ".txt"})
+            out_paths = sorted(set(facts.paths) | set(external) | merged_paths)
+            out_lines = facts.changed_lines + sum(lines for _, lines in external.values())
+
         self._append(run_id, "verification.scope", risk=risk.name.lower(),
-                     changed_paths=[*facts.paths, *sorted(external)], modules=list(facts.modules),
-                     changed_lines=facts.changed_lines + sum(lines for _, lines in external.values()),
+                     changed_paths=out_paths, modules=list(facts.modules),
+                     changed_lines=out_lines,
                      node_ids=sorted(node_ids), code_nodes=sorted(code_nodes or node_ids),
                      gates=sorted(self._adaptive_gates(risk)))
 
@@ -1358,6 +1642,8 @@ class V6HostBridge:
                 "plan_sha256": digest, "state": state}
 
     def state(self, run_id: str) -> dict:
+        run_id = self._canonical_run_id(run_id)
+        cfg = self._project_config()
         graph = self._graph(run_id)
         events = self.events(run_id)
         status = {node_id: "pending" for node_id in graph.nodes}
@@ -1377,6 +1663,12 @@ class V6HostBridge:
                 starts[event["call_id"]] = node_id
                 active_calls[event["call_id"]] = {"node_id": node_id, "call_id": event["call_id"],
                                                   "child_session_id": None}
+            elif event["type"] == "dispatch.bound" and event.get("call_id"):
+                if event["call_id"] in starts:
+                    if event.get("child_session_id"):
+                        child.setdefault(starts[event["call_id"]], event.get("child_session_id"))
+                        if event["call_id"] in active_calls and not active_calls[event["call_id"]].get("child_session_id"):
+                            active_calls[event["call_id"]]["child_session_id"] = event.get("child_session_id")
             elif event["type"] == "dispatch.returned" and event.get("call_id"):
                 if event["call_id"] in starts:
                     child[starts[event["call_id"]]] = event.get("child_session_id")
@@ -1390,7 +1682,7 @@ class V6HostBridge:
                             del active_calls[call_id]
         current_events = [event for index, event in enumerate(events)
                           if index > invalidated.get(event.get("node_id"), -1)]
-        settled = graph.adaptive_verification and any(event["type"] == "run.completed" for event in events)
+        settled = any(event["type"] == "run.completed" for event in events)
         required_gates = set(graph.gates)
         inline_targets: dict[str, set[str]] = {}
         verification_scope = next((event for event in reversed(events)
@@ -1538,7 +1830,7 @@ class V6HostBridge:
                     input_digests[target] = self._check_inputs_digest(target)
                 valid = settled or event["inputs_sha256"] == input_digests[target]
             else:
-                valid = event.get("workspace_sha256") == current_digest
+                valid = settled or event.get("workspace_sha256") == current_digest
             if valid:
                 passed_gates.add(event["gate"])
                 if "inputs_sha256" in event:
@@ -1565,7 +1857,7 @@ class V6HostBridge:
             for node in graph.nodes.values():
                 if status[node.node_id] != "completed":
                     continue
-                stale = (node.kind == "verify" and node.check_target
+                stale = (not settled and node.kind == "verify" and node.check_target
                          and node.node_id not in passed_gate_nodes.get(node.check_target, ()))
                 if graph.adaptive_verification and not settled and (
                         node.capability == "accept" or node.kind == "review"):
@@ -1654,7 +1946,37 @@ class V6HostBridge:
         } for event in events if event["type"] in {
             "external.write.denied", "external.write.blocked_by_host", "external.write.unverified"
         }}
-        eligible.difference_update(external_stops)
+        denied_nodes: dict[str, dict] = {}
+        for event in current_events:
+            if event["type"] == "grant.denied":
+                dnid = event.get("node_id") or "*"
+                denied_nodes[dnid] = {
+                    "request_id": event.get("request_id"),
+                    "kind": event.get("grant_kind"),
+                    "reason": event.get("reason", ""),
+                }
+            elif event["type"] == "grant.granted":
+                gnid = event.get("node_id") or "*"
+                gkind = event.get("grant_kind")
+                existing = denied_nodes.get(gnid)
+                if existing and existing.get("kind") in {None, gkind}:
+                    denied_nodes.pop(gnid, None)
+        run_cancelled = any(event["type"] == "run.cancelled" for event in events)
+        created = next((event for event in events if event["type"] == "plan.created"), {})
+        run_dir = self._dir(run_id)
+        metadata = {}
+        if (run_dir / "run.json").is_file() and not (run_dir / "run.json").is_symlink():
+            try:
+                metadata = json.loads((run_dir / "run.json").read_text())
+            except (OSError, ValueError):
+                metadata = {}
+        require_approval = bool(metadata.get("require_approval"))
+        plan_approved = (not require_approval or any(
+            event["type"] == "plan.approved" and event.get("plan_revision") == graph.revision
+            for event in events))
+        awaiting_approval = require_approval and not plan_approved
+        if external_stops or denied_nodes or run_cancelled or awaiting_approval:
+            eligible.clear()
         writer_cap = 4 if (is_git_repo(self.project) and has_parallel_writers(graph)) else 2
         ready = [node.node_id for node in dispatchable(graph, active_ids,
                                                        max_writers=writer_cap, eligible=eligible)]
@@ -1662,10 +1984,26 @@ class V6HostBridge:
                        if event["type"] == "node.completed"}
         last_revision = max((index for index, event in enumerate(events)
                              if event["type"] == "plan.revised"), default=-1)
-        feedback = [event for event in events[last_revision + 1:]
-                    if event["type"] in {"review.rejected", "loop2.escalated", "worktree.merge_conflict"}
-                    or (event["type"] == "acceptance.checked" and not event["passed"])
-                    or (event["type"] == "gate.check" and event["status"] in {"fail", "unavailable", "stale"})]
+        rev_events = events[last_revision + 1:]
+        latest_gate_status: dict[tuple[str | None, str], dict] = {}
+        for event in rev_events:
+            if event["type"] == "gate.check":
+                latest_gate_status[(event.get("node_id"), event["gate"])] = event
+        feedback = []
+        for event in rev_events:
+            etype = event["type"]
+            if etype == "review.rejected":
+                aff = event.get("affected_node_id")
+                if aff and status.get(aff) in {"pending", "running", "stale"}:
+                    continue
+                feedback.append(event)
+            elif etype in {"loop2.escalated", "worktree.merge_conflict"}:
+                feedback.append(event)
+            elif etype == "acceptance.checked" and not event["passed"]:
+                feedback.append(event)
+            elif etype == "gate.check" and event["status"] in {"fail", "unavailable", "stale"}:
+                if latest_gate_status.get((event.get("node_id"), event["gate"])) is event:
+                    feedback.append(event)
         if graph.planned_verification and not graph.adaptive_verification and feedback:
             ready = []
         nodes = [{"node_id": node.node_id, "status": status[node.node_id],
@@ -1681,19 +2019,13 @@ class V6HostBridge:
                      if status[node.node_id] == "completed" and node.node_id in completions else {})}
                  for node in graph.nodes.values()]
         active = next(iter(active_calls.values()), None)
-        created = next((event for event in events if event["type"] == "plan.created"), {})
-        run_dir = self._dir(run_id)
-        metadata = {}
-        if (run_dir / "run.json").is_file() and not (run_dir / "run.json").is_symlink():
-            try:
-                metadata = json.loads((run_dir / "run.json").read_text())
-            except (OSError, ValueError):
-                metadata = {}
-        computed_status = ("running" if active else
-                           "ready" if ready else "completed"
-                           if all(v == "completed" for v in status.values())
-                           and not pending_gates and intent_ok and not pending_merges else "blocked")
-        if metadata.get("superseded_by") and computed_status != "completed":
+        computed_status = ("cancelled" if run_cancelled else
+                           "running" if active else
+                           "completed" if all(v == "completed" for v in status.values())
+                           and not pending_gates and intent_ok and not pending_merges else
+                           "awaiting_approval" if awaiting_approval else
+                           "ready" if ready else "blocked")
+        if metadata.get("superseded_by") and computed_status not in {"completed", "cancelled"}:
             computed_status = "superseded"
         result = {"run_id": run_id, "status": computed_status,
                   "plan_revision": graph.revision, "nodes": nodes, "ready_nodes": ready,
@@ -1704,6 +2036,9 @@ class V6HostBridge:
                   "repair_feedback": repair_feedback, "replan_feedback": feedback,
                   "planned_verification": graph.planned_verification,
                   "external_stops": external_stops,
+                  "denied_nodes": denied_nodes,
+                  "awaiting_approval": awaiting_approval,
+                  "cancelled": run_cancelled,
                   "intent": graph.intent.to_dict() if graph.intent is not None else None,
                   "intent_coverage": intent_coverage,
                   "intent_blockers": intent_blockers,
@@ -1718,6 +2053,7 @@ class V6HostBridge:
                   "child_session_id": active["child_session_id"] if active else None,
                   "active_dispatches": list(active_calls.values()),
                   "access_mode": graph.access_mode,
+                  "governance_mode": cfg.governance_mode,
                   "host": self._host(run_id),
                   "evidence_level": metadata.get("evidence_level", "kernel-receipt"),
                   "title": metadata.get("title") or created.get("title"),
@@ -1783,26 +2119,41 @@ class V6HostBridge:
         })
         if len(nodes) == 1 and (review_current or not graph.planned_verification):
             single_status = nodes[0]["status"]
-            if metadata.get("superseded_by"):
+            if run_cancelled:
+                single_status = "cancelled"
+            elif awaiting_approval and not active:
+                single_status = "awaiting_approval"
+            elif metadata.get("superseded_by") and single_status != "completed":
                 single_status = "superseded"
             elif single_status == "running":
                 pass
             elif single_status not in {"failed", "cancelled"}:
                 single_status = ("ready" if ready else "blocked"
-                                 if (pending_gates or intent_blockers) else single_status)
+                                 if (pending_gates or intent_blockers or pending_merges) else single_status)
             result.update({"node_id": nodes[0]["node_id"], "card": nodes[0]["card"],
                            "write_scope": nodes[0]["write_scope"],
                            "status": single_status})
-        if result["status"] in {"completed", "superseded"}:
+        if result["status"] in {"completed", "superseded", "cancelled"}:
             next_actions = []
+        elif awaiting_approval and not active_calls:
+            next_actions = [{"tool": "cy_ask",
+                             "reason": "wait for human approval of the plan before dispatching"}]
         elif active_calls:
             next_actions = ([{"tool": "subagent", "reason": "dispatch independent ready nodes",
                               "node_ids": ready}] if ready and graph.adaptive_verification else [])
             next_actions.append({"tool": "cy_state", "reason": "wait for active dispatch",
                                  "arguments": {"wait": True}})
+        elif denied_nodes and not ready:
+            next_actions = [{"reason": "report the human grant denial without retrying",
+                             "denied_nodes": denied_nodes}]
         elif external_stops and not ready:
             next_actions = [{"reason": "report the external write outcome without retrying",
                              "external_stops": external_stops}]
+        elif pending_merges and not ready and not any(
+                item["type"] == "loop2.escalated" for item in feedback):
+            next_actions = [{"tool": "cy_worktree_merge",
+                             "reason": "approve or decline merge request for verified worktree branch",
+                             "pending_merges": pending_merges}]
         elif feedback and (not ready or graph.planned_verification and not graph.adaptive_verification) and not any(
                 item["status"] == "pending" for item in pending_checks):
             failed = [{"node_id": item["node_id"], "target": item["target"], "status": item["status"]}
@@ -1811,10 +2162,6 @@ class V6HostBridge:
             next_actions = [{"tool": "subagent", "agent": "thirteenth", "reason": "replan the same run",
                              "run_id": run_id, "plan_revision": graph.revision,
                              **({"failed_checks": failed} if failed else {})}]
-        elif pending_merges and not ready:
-            next_actions = [{"tool": "cy_worktree_merge",
-                             "reason": "approve or decline merge request for verified worktree branch",
-                             "pending_merges": pending_merges}]
         elif not review_current and graph.planned_verification:
             next_actions = [{"tool": "subagent", "agent": "thirteenth",
                              "reason": "plan validation is missing for this revision"}]
@@ -1841,8 +2188,11 @@ class V6HostBridge:
                                          "review_nodes": sorted(full_review_nodes)}
                                         if full_review_required else {})})
             if not next_actions:
-                next_actions.append({"tool": "subagent", "agent": "thirteenth",
-                                     "reason": "run has no dispatchable nodes"})
+                if any(item["status"] == "cancelled" for item in nodes):
+                    next_actions.append({"reason": "report cancelled dispatch without retrying"})
+                else:
+                    next_actions.append({"tool": "subagent", "agent": "thirteenth",
+                                         "reason": "run has no dispatchable nodes"})
         if graph.adaptive_verification and result["status"] not in {"completed", "superseded", "running"}:
             # A failed check is repaired by revising its producer; the kernel re-runs
             # the check once the inputs change. Re-running identical inputs is only
@@ -1852,7 +2202,7 @@ class V6HostBridge:
                                      "reason": "the inputs moved during a fixed check; re-run it",
                                      "arguments": {"wait": True, "retry_checks": True}})
         result["next_actions"] = next_actions
-        if computed_status == "completed":
+        if result["status"] == "completed":
             for ms in list_milestones(self.project):
                 for stage in ms.get("stages", []):
                     if stage.get("run_id") == run_id and stage["checkpoint"]["status"] == "ready_for_approval":
@@ -1973,6 +2323,7 @@ class V6HostBridge:
                      pending_checks=state.get("pending_checks", []))
         return self._publish_plan(self.state(run_id))
 
+    @_serialized
     def ask(self, run_id: str, question: str,
             answers: list[str] | None = None, approved: bool = False,
             source: str | None = None) -> dict:
@@ -1984,7 +2335,8 @@ class V6HostBridge:
         # An unanswered question must not invalidate an active dispatch.  A
         # question the user already answered or approved through the host
         # permission flow is a completed fact and may be recorded at any time.
-        if answers is None and not approved and self.state(run_id)["status"] == "running":
+        current = self.state(run_id)
+        if answers is None and not approved and current["status"] == "running":
             raise HostBridgeError("cannot request human input during an active dispatch")
         self._append(run_id, "human.requested", question=question.strip())
         resolved_source = source or ("dsh.approval" if self._host(run_id) == "dsh" else "opencode.permission")
@@ -1994,7 +2346,77 @@ class V6HostBridge:
         if approved:
             self._append(run_id, "approval.granted", question=question.strip(),
                          source=resolved_source)
+            if current.get("awaiting_approval"):
+                self._append(run_id, "plan.approved",
+                             plan_revision=current["plan_revision"],
+                             approver="human", via=resolved_source)
         return self.state(run_id)
+
+    @_serialized
+    def approve_plan(self, run_id: str, approver: str = "human",
+                     via: str = "host") -> dict:
+        if approver != "human":
+            raise HostBridgeError("only a human approval may approve a plan")
+        current = self.state(run_id)
+        if current["status"] in {"completed", "superseded", "cancelled"}:
+            raise HostBridgeError(f"cannot approve run in status {current['status']}")
+        self._append(run_id, "plan.approved",
+                     plan_revision=current["plan_revision"],
+                     approver=approver, via=via)
+        return self._publish_plan(self.state(run_id))
+
+    @_serialized
+    def recover_dispatch(self, run_id: str, call_id: str | None = None,
+                         reason: str = "recovered orphaned dispatch") -> dict:
+        """Close orphaned dispatch.started calls and clean up any leaked worktrees."""
+        run_id = self._canonical_run_id(run_id)
+        current = self.state(run_id)
+        events = self.events(run_id)
+        starts_by_call = {event.get("call_id"): event for event in events
+                          if event["type"] == "dispatch.started" and event.get("call_id")}
+        targets = [entry for entry in current.get("active_dispatches", [])
+                   if call_id is None or entry.get("call_id") == call_id]
+        if call_id is not None and not targets:
+            raise HostBridgeError("no active dispatch for call_id")
+        for entry in targets:
+            cid = entry.get("call_id")
+            started = starts_by_call.get(cid, {})
+            wt_path = started.get("worktree_path")
+            if wt_path:
+                remove_worktree(self.project, Path(wt_path),
+                                branch=started.get("worktree_branch"), delete_branch=True)
+            if cid:
+                self._snapshot_path(run_id, cid).unlink(missing_ok=True)
+                self._append(run_id, "node.cancelled",
+                             node_id=entry.get("node_id"), call_id=cid,
+                             reason=(reason or "recovered orphaned dispatch")[:500],
+                             recovered=True)
+        self._maybe_complete(run_id)
+        return self._publish_plan(self.state(run_id))
+
+    @_serialized
+    def cancel_run(self, run_id: str, reason: str = "") -> dict:
+        current = self.state(run_id)
+        if current["status"] in {"completed", "superseded", "cancelled"}:
+            return current
+        events = self.events(run_id)
+        starts_by_call = {event.get("call_id"): event for event in events
+                          if event["type"] == "dispatch.started" and event.get("call_id")}
+        for active in current.get("active_dispatches", []):
+            cid = active.get("call_id")
+            started = starts_by_call.get(cid, {})
+            wt_path = started.get("worktree_path")
+            if wt_path:
+                remove_worktree(self.project, Path(wt_path),
+                                branch=started.get("worktree_branch"), delete_branch=True)
+            if cid:
+                self._snapshot_path(run_id, cid).unlink(missing_ok=True)
+                self._append(run_id, "node.cancelled",
+                             node_id=active.get("node_id"), call_id=cid,
+                             reason=(reason or "cancelled by human")[:500])
+        self._append(run_id, "run.cancelled",
+                     reason=(reason or "cancelled by human")[:500])
+        return self._publish_plan(self.state(run_id))
 
     def template_hints(self, request_class: str | None) -> list[dict]:
         if not isinstance(request_class, str) or not request_class:
@@ -2317,7 +2739,21 @@ class V6HostBridge:
         use_worktree = node is not None and self._should_use_worktree(graph, node)
         started_by_call = {event.get("call_id"): event for event in all_events
                            if event["type"] == "dispatch.started" and event.get("call_id")}
-        if node is None or node_id not in state["ready_nodes"]:
+        def _is_writer_node(candidate: PlanNode) -> bool:
+            return bool(
+                candidate.write_scope
+                or candidate.external_scope
+                or (graph.access_mode == "danger-full-access" and candidate.kind == "task")
+            )
+
+        is_writer = node is not None and _is_writer_node(node)
+        if state.get("cancelled"):
+            reason = "run has been cancelled"
+        elif state.get("awaiting_approval"):
+            reason = "plan is awaiting human approval"
+        elif node_id in state.get("denied_nodes", {}) or "*" in state.get("denied_nodes", {}):
+            reason = "grant was denied by human"
+        elif node is None or node_id not in state["ready_nodes"]:
             reason = "node is not ready"
         elif node_id in state["external_stops"]:
             reason = "the external write is blocked by a recorded host decision"
@@ -2327,16 +2763,14 @@ class V6HostBridge:
             reason = "host tool call ID is required"
         elif any(event.get("call_id") == call_id for event in all_events):
             reason = "host tool call ID already used"
-        elif node is not None and node.write_scope and not use_worktree and any(
-                self._graph(run_id).nodes[entry["node_id"]].write_scope
+        elif is_writer and not use_worktree and any(
+                _is_writer_node(graph.nodes[entry["node_id"]])
                 and not started_by_call.get(entry["call_id"], {}).get("worktree_path")
                 and not any(event["type"] == "dispatch.bound" and event.get("call_id") == entry["call_id"]
                             for event in all_events)
                 for entry in state["active_dispatches"]):
-            if graph.adaptive_verification:
-                return {"rejected": True, "deferred": "writer_binding",
-                        "reason": "active writer has no host permission binding"}
-            reason = "active writer has no host permission binding"
+            return {"rejected": True, "deferred": "writer_binding",
+                    "reason": "active writer has no host permission binding"}
         if reason:
             self._append(run_id, "plan.op.rejected", node_id=node_id, reason=reason)
             if state["active_dispatches"]:
@@ -2350,6 +2784,17 @@ class V6HostBridge:
                 # A scoped native write obtains its own exact-file host decision.
                 continue
             grant = self.check_grant(run_id, node.node_id, kind, {})
+            if grant is None and kind == "write.expand":
+                paths = list(node.external_scope or node.write_scope)
+                if paths:
+                    grant = self.check_grant(run_id, node.node_id, kind, {"paths": paths})
+                if grant is None:
+                    grant = next((
+                        item for item in self.active_grants(run_id)
+                        if item.get("node_id") == node.node_id
+                        and item.get("kind") == "write.expand"
+                        and set(item.get("scope") or {}) <= {"paths"}
+                    ), None)
             if grant is None:
                 missing.append(kind)
             else:
@@ -2360,8 +2805,6 @@ class V6HostBridge:
             return {"rejected": True, "node_id": node.node_id,
                     "reason": "grant required: " + ", ".join(missing),
                     "needs_grant": missing}
-        for grant in matched:
-            self.consume_grant(run_id, grant["grant_id"], node.node_id, call_id)
         worktree_info = None
         target_workspace = self.project
         if use_worktree:
@@ -2381,6 +2824,8 @@ class V6HostBridge:
                 remove_worktree(self.project, worktree_info.worktree_path,
                                 branch=worktree_info.branch, delete_branch=True)
             raise
+        for grant in matched:
+            self.consume_grant(run_id, grant["grant_id"], node.node_id, call_id)
         directory = self._dir(run_id)
         self._snapshot_path(run_id, call_id).write_bytes(_encode(baseline))
         wt_fields = ({
@@ -2414,7 +2859,9 @@ class V6HostBridge:
                       and event.get("call_id") == call_id), None)
         returned = next((event for event in events if event["type"] == "dispatch.returned"
                          and event.get("call_id") == call_id), None)
-        if not start or not returned or returned.get("child_session_id") != child_session_id:
+        is_dsh_prebind = (self._host(run_id) == "dsh" and returned is None
+                          and isinstance(child_session_id, str) and bool(child_session_id))
+        if not start or (not is_dsh_prebind and (not returned or returned.get("child_session_id") != child_session_id)):
             raise HostBridgeError("child session does not match dispatch")
         node = self._graph(run_id).nodes[start["node_id"]]
         if write_scope != list(node.write_scope):
@@ -2491,6 +2938,7 @@ class V6HostBridge:
                          source="opencode.permission")
         return self.state(run_id)
 
+    @_serialized
     def external_write(self, run_id: str, call_id: str, tool_call_id: str, target: str,
                        content_sha256: str, outcome: str, detail: str | None = None,
                        changed_lines: int | None = None) -> dict:
@@ -2591,6 +3039,7 @@ class V6HostBridge:
                      source="host")
         return self.state(run_id)
 
+    @_serialized
     def after(self, run_id: str, call_id: str, token: str, child_session_id: str | None,
               tool_status: str, duration_ms: int, output_sha256: str | None = None) -> dict:
         self._verify_token(run_id, call_id, token)
@@ -2602,8 +3051,12 @@ class V6HostBridge:
             raise HostBridgeError("no matching active dispatch")
         if tool_status not in {"completed", "error", "cancelled"} or type(duration_ms) is not int or duration_ms < 0:
             raise HostBridgeError("invalid host tool result")
+        bound_event = next((event for event in reversed(self.events(run_id))
+                            if event["type"] == "dispatch.bound" and event.get("call_id") == call_id), None)
         if tool_status == "completed" and (not isinstance(child_session_id, str) or not child_session_id):
             raise HostBridgeError("native subagent session ID is required")
+        if tool_status == "completed" and bound_event and bound_event.get("child_session_id") != child_session_id:
+            raise HostBridgeError("child session does not match dispatch")
         self._append(run_id, "dispatch.returned", call_id=call_id,
                      child_session_id=child_session_id, tool_status=tool_status,
                      duration_ms=duration_ms, output_sha256=output_sha256 or _hash(b""))
@@ -2845,7 +3298,16 @@ class V6HostBridge:
         destructive = "dangerous.confirm" in node.requires
         destructive_exists = destructive and any(path.exists() for path in declared)
         removed_paths: list[str] = []
-        if (not artifacts and node.write_scope and dangerous_used):
+        deleted_in_worktree = [
+            path for path in report.changed_paths
+            if path not in report.rejected_paths
+            and path not in current_after.entries
+            and (prev := baseline.entries.get(path)) is not None
+            and prev.kind == "file"
+        ]
+        if worktree_path and deleted_in_worktree:
+            removed_paths = sorted(deleted_in_worktree)
+        elif (not artifacts and node.write_scope and dangerous_used):
             if declared and all(not path.exists() for path in declared):
                 removed_paths = [str(path) for path in declared]
         if returned["tool_status"] == "cancelled":
@@ -2879,44 +3341,51 @@ class V6HostBridge:
                       "file contents differ from the planned SHA-256" if wrong_content else
                       "no accepted artifact" if status == "blocked" else None)
         merge_conflict = False
+        committed_paths = sorted(set(artifacts) | set(deleted_in_worktree))
         if worktree_path:
             wt = Path(worktree_path)
-            if status == "completed" and artifacts and not no_change:
-                commit_info = commit_worktree_changes(wt, node.node_id, sorted(artifacts))
-                merge_mode = self._project_config().worktree_merge_mode
-                if merge_mode == "ask":
-                    self._append(run_id, "worktree.mr_ready", node_id=node.node_id, call_id=call_id,
-                                 branch=worktree_branch,
-                                 base_branch=started.get("worktree_base_branch"),
-                                 base_sha=started.get("worktree_base_sha"),
-                                 commit_sha=commit_info["commit_sha"],
-                                 worktree_path=worktree_path,
-                                 changed_paths=commit_info["changed_paths"],
-                                 diff_stat=commit_info["diff_stat"])
-                elif merge_mode == "auto":
-                    merge_res = merge_worktree_branch(
-                        self.project, worktree_branch, started.get("worktree_base_sha", ""),
-                        commit_info["changed_paths"])
-                    if merge_res["status"] == "merged":
-                        remove_worktree(self.project, wt, branch=worktree_branch, delete_branch=True)
-                        self._append(run_id, "worktree.merged", node_id=node.node_id,
-                                     branch=worktree_branch, merge_commit=merge_res["merge_commit"],
-                                     via="auto")
+            if status == "completed" and committed_paths and not no_change:
+                try:
+                    commit_info = commit_worktree_changes(wt, node.node_id, committed_paths)
+                    merge_mode = self._project_config().worktree_merge_mode
+                    if merge_mode == "ask":
+                        self._append(run_id, "worktree.mr_ready", node_id=node.node_id, call_id=call_id,
+                                     branch=worktree_branch,
+                                     base_branch=started.get("worktree_base_branch"),
+                                     base_sha=started.get("worktree_base_sha"),
+                                     commit_sha=commit_info["commit_sha"],
+                                     worktree_path=worktree_path,
+                                     changed_paths=commit_info["changed_paths"],
+                                     diff_stat=commit_info["diff_stat"])
+                    elif merge_mode == "auto":
+                        merge_res = merge_worktree_branch(
+                            self.project, worktree_branch, started.get("worktree_base_sha", ""),
+                            commit_info["changed_paths"],
+                            base_branch=started.get("worktree_base_branch"))
+                        if merge_res["status"] == "merged":
+                            remove_worktree(self.project, wt, branch=worktree_branch, delete_branch=True)
+                            self._append(run_id, "worktree.merged", node_id=node.node_id,
+                                         branch=worktree_branch, merge_commit=merge_res["merge_commit"],
+                                         via="auto")
+                        else:
+                            remove_worktree(self.project, wt, branch=worktree_branch, delete_branch=False)
+                            self._append(run_id, "worktree.merge_conflict", node_id=node.node_id,
+                                         branch=worktree_branch,
+                                         conflicting_paths=merge_res["conflicting_paths"],
+                                         reason=merge_res["reason"])
+                            merge_conflict = True
+                            status = "blocked"
+                            diagnostic = f"worktree merge conflict on {worktree_branch}: {merge_res['reason']}"
                     else:
                         remove_worktree(self.project, wt, branch=worktree_branch, delete_branch=False)
-                        self._append(run_id, "worktree.merge_conflict", node_id=node.node_id,
-                                     branch=worktree_branch,
-                                     conflicting_paths=merge_res["conflicting_paths"],
-                                     reason=merge_res["reason"])
-                        merge_conflict = True
-                        status = "blocked"
-                        diagnostic = f"worktree merge conflict on {worktree_branch}: {merge_res['reason']}"
-                else:
+                        self._append(run_id, "worktree.branch_preserved", node_id=node.node_id,
+                                     call_id=call_id, branch=worktree_branch,
+                                     commit_sha=commit_info["commit_sha"],
+                                     changed_paths=commit_info["changed_paths"], via="manual")
+                except WorktreeError as exc:
                     remove_worktree(self.project, wt, branch=worktree_branch, delete_branch=False)
-                    self._append(run_id, "worktree.branch_preserved", node_id=node.node_id,
-                                 call_id=call_id, branch=worktree_branch,
-                                 commit_sha=commit_info["commit_sha"],
-                                 changed_paths=commit_info["changed_paths"], via="manual")
+                    status = "failed"
+                    diagnostic = f"worktree error: {exc}"
             else:
                 remove_worktree(self.project, wt, branch=worktree_branch, delete_branch=True)
         fingerprint = _hash(json.dumps({"status": status, "diagnostic": diagnostic,
@@ -3030,7 +3499,8 @@ class V6HostBridge:
         branch = mr["branch"]
         if decision == "merge":
             merge_res = merge_worktree_branch(
-                self.project, branch, mr.get("base_sha", ""), mr.get("changed_paths", ()))
+                self.project, branch, mr.get("base_sha", ""), mr.get("changed_paths", ()),
+                base_branch=mr.get("base_branch"))
             if merge_res["status"] == "merged":
                 remove_worktree(self.project, wt, branch=branch, delete_branch=True)
                 self._append(run_id, "worktree.merged", node_id=node_id, branch=branch,

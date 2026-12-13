@@ -9,6 +9,8 @@ from cybertron.host_v6 import HostBridgeError, V6HostBridge
 
 class V6M2HostGateTests(unittest.TestCase):
     def _code_run(self, root):
+        (root / ".cybertron").mkdir(parents=True, exist_ok=True)
+        (root / ".cybertron" / "project.json").write_text('{"governance_mode": "strict"}', encoding="utf-8")
         bridge = V6HostBridge(root)
         node = {"node_id": "code", "kind": "task", "capability": "code.write",
                 "role": "solus-prime", "objective": "Write C hello world",

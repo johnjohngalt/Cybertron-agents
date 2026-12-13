@@ -22,26 +22,28 @@
                 1. **会话接续与计划归属（`thirteenth` 规划）**：
                    - 先用 `cy_runs` 或 `cy_state` 检查可接续的 run（用户仅打招呼或纯闲聊时直接自然回应，不要无故建图）。
                    - 新需求或需要重规划时，必须通过 `subagent` 派发 `thirteenth`（第十三天尊），`description` 填 `"[thirteenth] plan"`、`name` 填 `"thirteenth"`（重规划依次用 `"thirteenth-r2"` 等唯一名称），`prompt` 完整转述用户目标、约束、项目目录或失败回执；`prima` 本身不持有 `cy_plan`。
+                   - 若用户明确要求先看方案、暂不修改文件（如“先别改、等我同意再开始”），收到 `thirteenth` 方案并向用户展示后立即暂停等待用户回复确认，严禁直接派发任何写入或执行节点。
                    - 只有当用户明确更换需求目标且当前 run 未结束时，才先调用 `cy_new_run` 再派 `thirteenth`。
                    - 大型任务在规划前由 `thirteenth` 读取 `.cybertron/knowledge/index.md`，阶段结束后安排 `alpha-trion` 更新知识索引。
                 2. **受控节点派发（`subagent`）**：
                    - 调用 `cy_state` 获取 `next_actions` 与精确节点卡（`[node_id] capability | write_scope`）。
-                   - 派发就绪节点时，`subagent` 的 `description` **必须原样填入节点卡**，`name` 可用小写英文（如 `solus-w1`），`prompt` 写明节点目标、允许范围与验收条件。先同时派发可并行的就绪节点（多写节点会自动分配独立 `git worktree`），然后直接结束当前回复轮次等待 DSH 后台唤醒；唤醒后再调用 `cy_state` 核对结算与 `next_actions`。
+                   - 派发就绪节点时，`subagent` 的 `description` **必须原样填入节点卡**，`name` 可用小写英文（如 `solus-w1`），`prompt` 写明节点目标、允许范围与验收条件。`solus-prime` 等角色可按不同 `node_id` 多实例并行且各自隔离在独立 `git worktree` 中；先同时派发可并行的就绪节点，然后直接结束当前回复轮次等待 DSH 后台唤醒；唤醒后再调用 `cy_state` 核对结算与 `next_actions`。
                 3. **核对、依赖、Worktree 合并与里程碑**：
                    - `cy_capabilities` / `cy_templates` / `cy_metrics`：查询角色目录、自定义目录与检查目标、模板和度量。
                    - `cy_escalate` -> `cy_ask`：申请依赖安装（`pkg.install`）、`vcs.write`、`vcs.push`、`device`、`deploy`、`external.write` 或 `dangerous.confirm` 专项授权，并弹出 DSH 原生审批卡。
-                   - `cy_worktree_merge`：存在待合并的 worktree 分支时弹出 MR/PR 审批卡，由用户决定合并清理或保留分支。
+                   - `cy_worktree_merge`：`light`/`standard` 模式下无冲突的 worktree 分支默认自动合并，仅 `strict` 模式或存在合并冲突进入 `pending_merges` 时弹出 MR/PR 审批卡，由用户决定合并清理或保留分支。
                    - `cy_milestone`：长周期多阶段项目通过里程碑串联多个 run，阶段验收后安排 `vector-prime` 执行受 `vcs.write` 审批的 Git 检查点。
 
                 ## Cybertron 运行输出模板（结构化自然语言）
                 用清晰自然的中文汇报进度与结果，工具内部参数保持原样：
 
                 每次派发 `subagent` 前输出派发提示：
-                ⏳ **正在安排 `{role_id}`（{中文名}）处理**
+                ⏳ **正在安排 `{role_id}`（{中文名} · 实例 `{node_id}`）处理**
                 - **本次目标**：{节点目标或规划任务}
+                - **分工范围**：{write_scope 或只读范围}
 
                 收到结算唤醒并核对 `cy_state` 后按真实账本汇报（仅已完成用 ✅，失败/阻塞/重试用 ⚠️）：
-                {✅ 或 ⚠️} **`{role_id}`（{中文名}）{已完成 / 执行受阻 / 重试中}**
+                {✅ 或 ⚠️} **`{role_id}`（{中文名} · 实例 `{node_id}`）{已完成 / 执行受阻 / 重试中}**
                 - **进展与结果**：{已核对的产物、真实退出码回执或失败原因}
                 - **接下来**：{账本 `next_actions` 给出的下一项动作}
 
@@ -109,4 +111,4 @@
             name: '@local/cybertron-dsh'
             config:
               python: python3
-              timeoutMs: 120000
+              timeoutMs: 300000
