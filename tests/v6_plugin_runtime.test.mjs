@@ -757,19 +757,26 @@ test('light mode allows direct workspace roles while enforcing hard redlines and
       tool: 'shell', agent: 'vector-prime', sessionID: 'direct-harmless-rg',
       input: { command: 'rg "git push" README.md' },
     });
-    // Linux keeps a literal ".GIT" distinct from repository metadata.
-    await toolHooks.get('execute.before')({
-      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-case',
-      input: { path: '.GIT/config' },
-    });
+    // Case folding follows the host filesystem. A Linux file named ".GIT" is
+    // not repository metadata; on macOS and Windows it is the same path.
+    const caseFold = process.platform === 'darwin' || process.platform === 'win32';
+    const foldedEdit = async (sessionID, filePath) => {
+      const event = {
+        tool: 'edit', agent: 'solus-prime', sessionID,
+        input: { path: filePath },
+      };
+      if (caseFold) {
+        await assert.rejects(toolHooks.get('execute.before')(event), /protected/);
+      } else {
+        await toolHooks.get('execute.before')(event);
+      }
+    };
+    await foldedEdit('direct-case', '.GIT/config');
     await assert.rejects(toolHooks.get('execute.before')({
       tool: 'edit', agent: 'solus-prime', sessionID: 'direct-case-git',
       input: { path: '.git/config' },
     }), /protected/);
-    await toolHooks.get('execute.before')({
-      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-case-cyber',
-      input: { path: '.Cybertron/project.json' },
-    });
+    await foldedEdit('direct-case-cyber', '.Cybertron/project.json');
     await assert.rejects(toolHooks.get('execute.before')({
       tool: 'edit', agent: 'solus-prime', sessionID: 'direct-solus',
       input: { path: outsideTarget },
