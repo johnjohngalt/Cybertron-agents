@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import re
 import unicodedata
@@ -11,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from .file_lock import exclusive_lock
 from .runstore import RunCorrupt, RunStore, RunStoreError, SCHEMA_VERSION, _utc_now
 
 
@@ -44,11 +44,8 @@ class SessionStore:
         if lock_path.is_symlink():
             raise RunCorrupt("Unsafe session index lock")
         with lock_path.open("a+b") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
+            with exclusive_lock(handle):
                 yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
 
     def _all(self) -> list[dict]:
         if not self.root.is_dir():

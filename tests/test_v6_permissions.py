@@ -19,7 +19,7 @@ class V6PermissionTests(unittest.TestCase):
 
     def test_plugin_generated_copies_match_source(self):
         root = Path(__file__).resolve().parent.parent
-        for name in ("cybertron.js", "hook_logic.mjs"):
+        for name in ("cybertron.js", "hook_logic.mjs", "python_exe.mjs"):
             source = (root / "cybertron" / "v6_plugin" / name).read_bytes()
             generated = root / "cybertron" / "payload" / "plugins" / name
             with self.subTest(path=str(generated)):

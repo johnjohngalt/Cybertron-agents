@@ -12,6 +12,7 @@
   "files": [
     "index.js",
     "bridge.js",
+    "python_exe.mjs",
     "roles_manifest.mjs",
     "cordis.patch.yml",
     "locale/*.json",
