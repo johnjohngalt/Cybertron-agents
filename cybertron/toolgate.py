@@ -36,6 +36,16 @@ _PKG_WRITE_SUBCOMMANDS = {
 }
 _SHELL_SEPARATORS = {";", "&&", "||", "|", "\n", "&"}
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+_COMMAND_SUFFIXES = (".exe", ".cmd", ".bat")
+
+
+def _executable_name(token: str) -> str:
+    """Basename of a command, without a Windows executable suffix."""
+    name = Path(token).name.lower()
+    for suffix in _COMMAND_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[:-len(suffix)]
+    return name
 
 
 def _split_segments(command: str) -> list[list[str]] | None:
@@ -66,7 +76,7 @@ def _infer_segment(tokens: list[str]) -> list[str]:
     if idx >= len(tokens):
         return []
     args = tokens[idx:]
-    exe = Path(args[0]).name.lower()
+    exe = _executable_name(args[0])
     rest = args[1:]
     kinds: list[str] = []
     if exe == "git":

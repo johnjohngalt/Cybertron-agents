@@ -734,6 +734,43 @@ test('light mode allows direct workspace roles while enforcing hard redlines and
       input: { command: 'rm -rf /tmp/foo' },
     }), /dangerous command/);
     await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'solus-prime', sessionID: 'direct-grant',
+      input: { command: 'make flash' },
+    }), /device requires human approval via prima/);
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'vector-prime', sessionID: 'direct-grant-push',
+      input: { command: 'git -C repo push origin main' },
+    }), /vcs.push requires human approval via prima/);
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'vector-prime', sessionID: 'direct-grant-push-plain',
+      input: { command: 'git push origin main' },
+    }), /vcs.push requires human approval via prima/);
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'vector-prime', sessionID: 'direct-grant-reset',
+      input: { command: 'git -c user.name=x reset --hard' },
+    }), /dangerous command/);
+    await toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'solus-prime', sessionID: 'direct-harmless',
+      input: { command: 'grep -r "ssh" docs/' },
+    });
+    await toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'vector-prime', sessionID: 'direct-harmless-rg',
+      input: { command: 'rg "git push" README.md' },
+    });
+    // Linux keeps a literal ".GIT" distinct from repository metadata.
+    await toolHooks.get('execute.before')({
+      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-case',
+      input: { path: '.GIT/config' },
+    });
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-case-git',
+      input: { path: '.git/config' },
+    }), /protected/);
+    await toolHooks.get('execute.before')({
+      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-case-cyber',
+      input: { path: '.Cybertron/project.json' },
+    });
+    await assert.rejects(toolHooks.get('execute.before')({
       tool: 'edit', agent: 'solus-prime', sessionID: 'direct-solus',
       input: { path: outsideTarget },
     }), /external file writes require/);

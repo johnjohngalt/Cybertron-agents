@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules, samePermissionRules,
   outsideProject, toolPath, externalFileState, runIsTerminal, reviewerPathDenied,
   LIGHT_DIRECT_ROLES, readGovernanceMode, defaultGrantMode, inferGrantKinds,
-  isDangerousCommand, directLightPermissionRules, createCircuitBreaker } from './hook_logic.mjs';
+  isDangerousCommand, isProtectedPath, directLightPermissionRules, createCircuitBreaker } from './hook_logic.mjs';
 import shellPolicy from './shell_policy.mjs';
 
 const pluginDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -55,13 +55,6 @@ const noWriteRequested = text =>
 const fullAccessRequested = text =>
   !/(?:不要|禁止|不得|无需|不需要|不允许|不用|不能)[^，。！？\n]{0,16}(?:完全权限|全局权限|无限制|danger[- ]full[- ]access)|(?:no|without|never|don.t)\s+(?:use |request )?(?:full access|unrestricted access|danger[- ]full[- ]access)/i.test(text) &&
   /完全权限|无限制(?:访问|写入)|full access|danger[- ]full[- ]access|unrestricted (?:access|write)|blanket (?:access|write)|(?:允许|授权|同意).*(?:所有|任意|整个).*(?:项目外|电脑|磁盘|文件|目录|路径)|(?:write|access) (?:anywhere|everywhere)/i.test(text);
-
-function protectedTarget(target) {
-  const parts = target.split(path.sep);
-  return parts.some((part, i) => ['.git', '.opencode', 'opencode.jsonc'].includes(part) ||
-    part === '.cybertron' && ['runs', 'templates', 'worktrees', 'milestones', 'project.json'].includes(parts[i + 1]) ||
-    part === 'cybertron' && parts[i + 1] === 'registry.py');
-}
 
 function runtimePath() {
   const bundled = path.resolve(pluginDirectory, '..', 'cybertron-runtime');
@@ -922,7 +915,7 @@ export default Plugin.define({
         const canonicalCheck = childBinding?.worktree_path
           ? path.relative(childBinding.worktree_path, canonical)
           : canonical;
-        if (protectedTarget(targetCheck) || protectedTarget(canonicalCheck))
+        if (isProtectedPath(targetCheck) || isProtectedPath(canonicalCheck))
           throw new Error('Cybertron configuration and run state are protected');
         if (childBinding && canonical !== writeTarget)
           throw new Error('Cybertron write target must use its canonical path');

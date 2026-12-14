@@ -66,15 +66,6 @@ export function defaultGrantMode(kind, governanceMode = 'light') {
   return (IRREVERSIBLE_GRANT_KINDS.has(kind) || governanceMode === 'strict') ? 'once' : 'run'
 }
 
-const GRANT_COMMAND_RULES = [
-  [/\bgit\s+push\b/i, 'vcs.push'],
-  [/\bgit\s+(?:add|commit|tag)\b/i, 'vcs.write'],
-  [/\b(?:openocd|esptool|st-flash)\b|\bpio\s+run\b[^\n]*-t\s*upload/i, 'device'],
-  [/\b(?:docker\s+push|kubectl\s+(?:apply|delete)|ssh|scp|rsync)\b/i, 'deploy'],
-  [/\b(?:pip3?|pipx|uv|npm|pnpm|yarn|cargo|go)\s+(?:install|add|sync|ci|fetch|get|mod\s+tidy)\b/i, 'pkg.install'],
-  [/\b(?:curl|wget)\b/i, 'network.read'],
-]
-
 function outsideProject(project, target) {
   const relative = path.relative(project, target)
   return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)
@@ -85,22 +76,278 @@ function toolPath(project, value) {
   return path.resolve(project, value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value)
 }
 
+
+// Same command segmentation as cybertron/toolgate.py. The regexes are only the
+// fallback Python uses when shlex cannot tokenize an unmatched quote.
+const FALLBACK_GRANT_RULES = [
+  [/\bgit\s+push\b/i, 'vcs.push'],
+  [/\bgit\s+(?:add|commit|tag|reset|rebase|clean|merge|cherry-pick|revert)\b/i, 'vcs.write'],
+  [/\b(?:openocd|esptool|st-flash)\b|\bpio\s+run\b[^\n]*(?:-t\s*upload|--target(?:=|\s+)upload|--upload-port)\b|\bmake\s+flash\b/i, 'device'],
+  [/\b(?:docker\s+push|kubectl\s+(?:apply|delete)|ssh|scp|rsync)\b/i, 'deploy'],
+  [/\b(?:pip3?|pipx|uv|npm|pnpm|yarn|cargo|go)\s+(?:install|i|add|sync|ci|fetch|get|mod\s+tidy)\b/i, 'pkg.install'],
+  [/\b(?:curl|wget)\b/i, 'network.read'],
+];
+const GIT_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+const GIT_WRITE_SUBCOMMANDS = new Set(['add', 'commit', 'tag', 'reset', 'rebase', 'clean', 'merge', 'cherry-pick', 'revert']);
+const PKG_WRITE_SUBCOMMANDS = {
+  pip: new Set(['install']),
+  pip3: new Set(['install']),
+  pipx: new Set(['install', 'upgrade', 'reinstall']),
+  uv: new Set(['add', 'sync', 'pip']),
+  npm: new Set(['install', 'i', 'ci', 'add', 'update']),
+  pnpm: new Set(['install', 'i', 'add', 'update']),
+  yarn: new Set(['add', 'install', 'up', 'upgrade']),
+  cargo: new Set(['install', 'add', 'fetch', 'update']),
+  go: new Set(['install', 'get']),
+};
+const SHELL_SEPARATORS = new Set([';', '&&', '||', '|', '\n', '&']);
+const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=.*/;
+const COMMAND_SUFFIXES = ['.exe', '.cmd', '.bat'];
+
+class ShellSplitError extends Error {}
+
+function commandName(token) {
+  const base = String(token).split(/[/\\]/).pop().toLowerCase();
+  for (const suffix of COMMAND_SUFFIXES) {
+    if (base.endsWith(suffix) && base.length > suffix.length) return base.slice(0, -suffix.length);
+  }
+  return base;
+}
+
+/** POSIX shlex with punctuation_chars=";&|" and whitespace_split, matching toolgate.py. */
+function splitShellTokens(command) {
+  const punctuation = new Set(';&|');
+  const whitespace = new Set(' \t\r\n');
+  const quotes = new Set(`'"`);
+  const pushback = [];
+  let i = 0;
+
+  const readChar = () => {
+    if (pushback.length) return pushback.pop();
+    if (i >= command.length) return '';
+    return command[i++];
+  };
+  const skipComment = () => {
+    let ch = readChar();
+    while (ch && ch !== '\n') ch = readChar();
+  };
+
+  const readToken = () => {
+    let state = ' ';
+    let token = '';
+    let quoted = false;
+    let escapedState = ' ';
+    const finish = result => (!quoted && result === '' ? null : result);
+    while (true) {
+      const next = readChar();
+      if (state === ' ') {
+        if (!next) return null;
+        if (whitespace.has(next)) continue;
+        if (next === '#') { skipComment(); continue; }
+        if (next === '\\') { escapedState = 'a'; state = '\\'; continue; }
+        if (punctuation.has(next)) { token = next; state = 'c'; continue; }
+        if (quotes.has(next)) { state = next; continue; }
+        token = next;
+        state = 'a';
+        continue;
+      }
+      if (quotes.has(state)) {
+        quoted = true;
+        if (!next) throw new ShellSplitError('No closing quotation');
+        if (next === state) { state = 'a'; continue; }
+        if (next === '\\' && state === '"') { escapedState = state; state = '\\'; continue; }
+        token += next;
+        continue;
+      }
+      if (state === '\\') {
+        if (!next) throw new ShellSplitError('No escaped character');
+        if ((escapedState === "'" || escapedState === '"') && next !== '\\' && next !== escapedState) token += '\\';
+        token += next;
+        state = escapedState;
+        continue;
+      }
+      if (!next) return token || quoted ? finish(token) : null;
+      if (whitespace.has(next)) {
+        if (token || quoted) return finish(token);
+        state = ' ';
+        continue;
+      }
+      if (next === '#') {
+        skipComment();
+        if (token || quoted) return finish(token);
+        state = ' ';
+        continue;
+      }
+      if (state === 'c') {
+        if (punctuation.has(next)) { token += next; continue; }
+        if (!whitespace.has(next)) pushback.push(next);
+        return finish(token);
+      }
+      if (quotes.has(next)) { state = next; continue; }
+      if (next === '\\') { escapedState = 'a'; state = '\\'; continue; }
+      if (!punctuation.has(next)) { token += next; continue; }
+      pushback.push(next);
+      return finish(token);
+    }
+  };
+
+  const tokens = [];
+  while (true) {
+    const tok = readToken();
+    if (tok == null) break;
+    tokens.push(tok);
+  }
+  return tokens;
+}
+
+function splitSegments(command) {
+  let tokens;
+  try {
+    tokens = splitShellTokens(command);
+  } catch (error) {
+    if (error instanceof ShellSplitError) return null;
+    throw error;
+  }
+  const segments = [];
+  let current = [];
+  for (const token of tokens) {
+    const punctuationOnly = token && [...token].every(ch => ';&|\n'.includes(ch));
+    if (SHELL_SEPARATORS.has(token) || punctuationOnly) {
+      if (current.length) segments.push(current);
+      current = [];
+    } else {
+      current.push(token);
+    }
+  }
+  if (current.length) segments.push(current);
+  return segments;
+}
+
+function inferSegment(tokens) {
+  let idx = 0;
+  while (idx < tokens.length && (ENV_ASSIGN_RE.test(tokens[idx]) || tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'sudo')) {
+    idx += 1;
+  }
+  if (idx >= tokens.length) return [];
+  const args = tokens.slice(idx);
+  const exe = commandName(args[0]);
+  const rest = args.slice(1);
+  const kinds = [];
+  if (exe === 'git') {
+    let pos = 0;
+    while (pos < rest.length && rest[pos].startsWith('-')) {
+      const flag = rest[pos];
+      if (GIT_VALUE_FLAGS.has(flag) && !flag.includes('=')) pos += 2;
+      else pos += 1;
+    }
+    if (pos < rest.length) {
+      const sub = rest[pos].toLowerCase();
+      if (sub === 'push') kinds.push('vcs.push');
+      else if (GIT_WRITE_SUBCOMMANDS.has(sub)) kinds.push('vcs.write');
+      else if ((sub === 'checkout' || sub === 'switch') && rest.slice(pos + 1).some(arg =>
+        arg === '-f' || arg === '--force' || arg === '-b' || arg === '-B' || arg === '-c' || arg === '--orphan')) {
+        kinds.push('vcs.write');
+      }
+    }
+  } else if (exe === 'openocd' || exe === 'esptool' || exe === 'esptool.py' || exe === 'st-flash') {
+    kinds.push('device');
+  } else if ((exe === 'pio' || exe === 'platformio') && rest.length && rest[0].toLowerCase() === 'run') {
+    for (let j = 0; j < rest.length - 1; j += 1) {
+      const tok = rest[j + 1];
+      if (tok === '--upload-port' || tok.startsWith('--upload-port=') || tok === '--target=upload' || tok === '-tupload') {
+        kinds.push('device');
+        break;
+      }
+      if ((tok === '-t' || tok === '--target') && j + 2 < rest.length && rest[j + 2].toLowerCase() === 'upload') {
+        kinds.push('device');
+        break;
+      }
+    }
+  } else if (exe === 'make' && rest.some(tok => !tok.startsWith('-') && tok.toLowerCase() === 'flash')) {
+    kinds.push('device');
+  } else if (exe === 'cmake' && rest.includes('--build')) {
+    for (let j = 0; j < rest.length; j += 1) {
+      const tok = rest[j];
+      if (tok === '--target=flash' || ((tok === '-t' || tok === '--target') && j + 1 < rest.length && rest[j + 1].toLowerCase() === 'flash')) {
+        kinds.push('device');
+        break;
+      }
+    }
+  } else if (exe === 'docker' && rest.length && rest[0].toLowerCase() === 'push') {
+    kinds.push('deploy');
+  } else if (exe === 'kubectl') {
+    const subs = rest.filter(tok => !tok.startsWith('-')).map(tok => tok.toLowerCase());
+    if (subs.length && (subs[0] === 'apply' || subs[0] === 'delete')) kinds.push('deploy');
+  } else if (exe === 'ssh' || exe === 'scp' || exe === 'rsync') {
+    kinds.push('deploy');
+  } else if (exe === 'curl' || exe === 'wget') {
+    kinds.push('network.read');
+  } else if (Object.hasOwn(PKG_WRITE_SUBCOMMANDS, exe)) {
+    const subs = rest.filter(tok => !tok.startsWith('-')).map(tok => tok.toLowerCase());
+    if (exe === 'yarn' && subs.length === 0) kinds.push('pkg.install');
+    else if (exe === 'go' && subs.length >= 2 && subs[0] === 'mod' && subs[1] === 'tidy') kinds.push('pkg.install');
+    else if (exe === 'uv' && subs.length >= 2 && subs[0] === 'pip' && subs[1] === 'install') kinds.push('pkg.install');
+    else if (subs.length && PKG_WRITE_SUBCOMMANDS[exe].has(subs[0])) kinds.push('pkg.install');
+  }
+  return kinds;
+}
+
+function commandKinds(command) {
+  const segments = splitSegments(command);
+  const found = [];
+  if (!segments) {
+    for (const [pattern, kind] of FALLBACK_GRANT_RULES) {
+      if (pattern.test(command)) found.push(kind);
+    }
+  } else {
+    for (const segment of segments) found.push(...inferSegment(segment));
+  }
+  return [...new Set(found)];
+}
+
+function payloadPath(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  for (const key of ['filePath', 'file_path', 'path', 'file']) {
+    if (typeof payload[key] === 'string') return payload[key];
+  }
+  return null;
+}
+
 export function inferGrantKinds(project, tool, payload) {
   if (tool === 'bash' || tool === 'shell') {
-    const command = typeof payload === 'string' ? payload : (payload?.command ?? payload?.cmd)
-    if (typeof command !== 'string' || !command.trim()) return []
-    const kinds = []
-    for (const [pattern, kind] of GRANT_COMMAND_RULES) {
-      if (pattern.test(command) && !kinds.includes(kind)) kinds.push(kind)
+    const command = typeof payload === 'string' ? payload : (payload?.command ?? payload?.cmd);
+    if (typeof command !== 'string' || !command.trim()) return [];
+    return commandKinds(command);
+  }
+  if ((tool === 'write' || tool === 'edit' || tool === 'apply_patch') && payload && typeof payload === 'object') {
+    const rawPath = payloadPath(payload);
+    const resolved = toolPath(project, rawPath);
+    if (resolved && outsideProject(project, resolved)) return ['write.expand'];
+  }
+  return [];
+}
+
+function normalizedGitCommands(command) {
+  const segments = splitSegments(command);
+  if (!segments) return [];
+  const lines = [];
+  for (const tokens of segments) {
+    let idx = 0;
+    while (idx < tokens.length && (ENV_ASSIGN_RE.test(tokens[idx]) || tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'sudo')) {
+      idx += 1;
     }
-    return kinds
+    if (idx >= tokens.length || commandName(tokens[idx]) !== 'git') continue;
+    const rest = tokens.slice(idx + 1);
+    let pos = 0;
+    while (pos < rest.length && rest[pos].startsWith('-')) {
+      const flag = rest[pos];
+      if (GIT_VALUE_FLAGS.has(flag) && !flag.includes('=')) pos += 2;
+      else pos += 1;
+    }
+    const args = rest.slice(pos);
+    if (args.length) lines.push(['git', ...args].join(' '));
   }
-  if ((tool === 'write' || tool === 'edit') && payload && typeof payload === 'object') {
-    const rawPath = payload.filePath ?? payload.path ?? payload.file
-    const resolved = toolPath(project, rawPath)
-    if (resolved && outsideProject(project, resolved)) return ['write.expand']
-  }
-  return []
+  return lines;
 }
 
 const DANGEROUS_COMMAND_PATTERNS = [
@@ -119,7 +366,10 @@ const DANGEROUS_COMMAND_PATTERNS = [
 
 export function isDangerousCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return false
-  return DANGEROUS_COMMAND_PATTERNS.some(pattern => pattern.test(command))
+  if (DANGEROUS_COMMAND_PATTERNS.some(pattern => pattern.test(command))) return true
+  // git -c/-C hides "git reset --hard" and "git push --force" from the raw regex.
+  return normalizedGitCommands(command).some(normalized =>
+    DANGEROUS_COMMAND_PATTERNS.some(pattern => pattern.test(normalized)))
 }
 
 export function createCircuitBreaker({ maxIdentical = 2, maxConsecutive = 4 } = {}) {
@@ -249,13 +499,14 @@ export function isSensitivePath(value) {
   })
 }
 
-export function isProtectedTarget(target, baseDir) {
+export function isProtectedTarget(target, baseDir, caseInsensitive = process.platform === 'darwin' || process.platform === 'win32') {
   if (typeof target !== 'string' || !target) return false
+  const fold = value => (caseInsensitive ? value.toLowerCase() : value)
   let relative = target
   if (baseDir && path.isAbsolute(target)) {
     relative = path.relative(baseDir, target)
   }
-  const normalized = normalizePosix(relative)
+  const normalized = fold(normalizePosix(relative))
   if (!normalized) return false
   if (normalized === '.git' || normalized.startsWith('.git/')) return true
   if (normalized === '.opencode' || normalized.startsWith('.opencode/')) return true

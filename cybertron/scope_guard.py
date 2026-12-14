@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Tuple
 
+from . import access
 from .access import DEFAULT_ACCESS_MODE, HOST_STATE_DIRECTORIES, hard_denied, normalize_access_mode
 
 
@@ -58,10 +59,20 @@ _GIT_VOLATILE_SUBTREES = (
 )
 
 
+def _fs_path_key(rel: str) -> str:
+    return rel.casefold() if access.fs_is_case_insensitive() else rel
+
+
+def _path_in(rel: str, exact: Iterable[str], prefixes: Tuple[str, ...] = ()) -> bool:
+    key = _fs_path_key(rel)
+    folded_exact = {_fs_path_key(item) for item in exact}
+    folded_prefixes = tuple(_fs_path_key(item) for item in prefixes)
+    return key in folded_exact or (folded_prefixes and key.startswith(folded_prefixes))
+
+
 def _is_protected_git_worktree_path(rel: str) -> bool:
-    return rel in {".git/worktrees", ".git/refs/heads/cybertron"} or rel.startswith((
-        ".git/worktrees/", ".git/refs/heads/cybertron/",
-    ))
+    return _path_in(rel, (".git/worktrees", ".git/refs/heads/cybertron"),
+                    (".git/worktrees/", ".git/refs/heads/cybertron/"))
 
 
 class ScopeGuard:
@@ -101,9 +112,11 @@ class ScopeGuard:
                          if not self._host_managed(path)})
 
     def _allowed(self, path: str, *, is_dir: bool) -> bool:
-        if self.allow_vcs_state and (path in {".git", ".git/objects", ".git/refs", ".git/logs",
-                                              ".git/index", ".git/COMMIT_EDITMSG", ".git/HEAD"}
-                                     or path.startswith((".git/objects/", ".git/refs/", ".git/logs/", ".git/index"))):
+        if self.allow_vcs_state and _path_in(
+                path,
+                (".git", ".git/objects", ".git/refs", ".git/logs",
+                 ".git/index", ".git/COMMIT_EDITMSG", ".git/HEAD"),
+                (".git/objects/", ".git/refs/", ".git/logs/", ".git/index")):
             return True
         if self._hard_denied(path):
             return False
@@ -143,7 +156,7 @@ class ScopeGuard:
                 if self._host_managed(rel):
                     dirs.remove(name)
                     continue
-                if rel in _GIT_VOLATILE_SUBTREES:
+                if _path_in(rel, _GIT_VOLATILE_SUBTREES):
                     dirs.remove(name)
                     continue
                 info = path.lstat()

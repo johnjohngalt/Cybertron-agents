@@ -25,8 +25,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Mapping
 
-from .access import (DEFAULT_ACCESS_MODE, hard_denied, is_external_scope, normalize_access_mode,
-                     resolve_scope, slugify_title)
+from .access import (DEFAULT_ACCESS_MODE, fold_path_part, hard_denied, is_external_scope,
+                     normalize_access_mode, resolve_scope, slugify_title)
 from .graph import GraphRejected, PlanGraph, PlanNode, _scope_allowed
 from .authority import can_escalate, denied_for_reviewer
 from .fenced_shell import ShellRejected, run_fenced_shell
@@ -520,18 +520,30 @@ class V6HostBridge:
 
     def _dispatch_has_grant(self, run_id: str, node_id: str, kind: str,
                             call_id: str | None) -> bool:
-        """Return True when an active dispatch already holds a valid consumed grant."""
+        """Return True when before() already consumed a valid grant for this dispatch.
+
+        Dispatch-wide reuse is only for a grant consumed at dispatch start for the
+        node's declared requires. before() appends grant.used and then
+        dispatch.started. A once-grant consumed later by gate_tool or delete_path
+        approves that one command or path; recording its call_id must not cover
+        every later call of the same kind. call_id on those later events stays
+        for the audit trail.
+        """
         if not call_id:
             return False
         events = self.events(run_id)
-        if not any(event["type"] == "dispatch.started" and event.get("call_id") == call_id
-                   and event.get("node_id") == node_id for event in events):
+        started_index = next((index for index, event in enumerate(events)
+                              if event["type"] == "dispatch.started"
+                              and event.get("call_id") == call_id
+                              and event.get("node_id") == node_id), None)
+        if started_index is None:
             return False
         if any(event["type"] in _DISPATCH_END_EVENTS and event.get("call_id") == call_id
                for event in events):
             return False
-        used_grants = [event.get("grant_id") for event in events
-                       if event["type"] == "grant.used" and event.get("call_id") == call_id
+        used_grants = [event.get("grant_id") for index, event in enumerate(events)
+                       if index < started_index
+                       and event["type"] == "grant.used" and event.get("call_id") == call_id
                        and event.get("node_id") == node_id and event.get("grant_kind") == kind]
         if not used_grants:
             return False
@@ -873,7 +885,8 @@ class V6HostBridge:
                 raise HostBridgeError("delete path is outside the node write_scope")
         forbidden = {Path("/"), Path.home().resolve(),
                      Path(self.project).resolve(), workspace}
-        if target in forbidden or any(part in {".git", ".opencode", ".cybertron"}
+        protected_parts = {fold_path_part(name) for name in (".git", ".opencode", ".cybertron")}
+        if target in forbidden or any(fold_path_part(part) in protected_parts
                                       for part in target.parts):
             raise HostBridgeError("delete path is hard-denied")
         if not self._dispatch_has_grant(run_id, node_id, "dangerous.confirm", call_id):
@@ -2824,6 +2837,8 @@ class V6HostBridge:
                 remove_worktree(self.project, worktree_info.worktree_path,
                                 branch=worktree_info.branch, delete_branch=True)
             raise
+        # This consumption is recorded before dispatch.started. That order is
+        # what lets the grant cover later same-kind calls in this dispatch only.
         for grant in matched:
             self.consume_grant(run_id, grant["grant_id"], node.node_id, call_id)
         directory = self._dir(run_id)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules, outsideProject, toolPath, runIsTerminal, reviewerPathDenied, createCircuitBreaker, inferGrantKinds, isDangerousCommand, directLightPermissionRules, defaultGrantMode } from '../cybertron/v6_plugin/hook_logic.mjs';
+import { nativeDispatch, childSession, nativeToolStatus, childPermissionRules, outsideProject, toolPath, runIsTerminal, reviewerPathDenied, createCircuitBreaker, inferGrantKinds, isDangerousCommand, isProtectedPath, directLightPermissionRules, defaultGrantMode } from '../cybertron/v6_plugin/hook_logic.mjs';
 
 test('native card binds node, capability, scope, role, and call', () => {
   assert.deepEqual(nativeDispatch({ input: { description: '[n1] doc.write | notes.md', agentID: 'alpha-trion' },
@@ -125,7 +125,19 @@ test('JS grant inference, dangerous commands, and direct light permission rules 
   assert.deepEqual(inferGrantKinds('/repo', 'edit', { path: '/etc/hosts' }), ['write.expand']);
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'npm install zod' }), ['pkg.install']);
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'git push origin main' }), ['vcs.push']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'git -C repo push origin main' }), ['vcs.push']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'git -c user.name=x reset --hard' }), ['vcs.write']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'make flash' }), ['device']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'grep -r "ssh" docs/' }), []);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'rg "git push" README.md' }), []);
   assert.equal(isDangerousCommand('rm -rf /'), true);
+  assert.equal(isDangerousCommand('git -c user.name=x reset --hard'), true);
+  assert.equal(isProtectedPath('.git/config', false), true);
+  assert.equal(isProtectedPath('.GIT/config', false), false);
+  assert.equal(isProtectedPath('.GIT/config', true), true);
+  assert.equal(isProtectedPath('.Cybertron/project.json', false), false);
+  assert.equal(isProtectedPath('.Cybertron/project.json', true), true);
+  assert.equal(isProtectedPath('src/app.py', true), false);
   assert.equal(isDangerousCommand('git push --force origin main'), true);
   assert.equal(isDangerousCommand('pytest -q'), false);
   assert.equal(defaultGrantMode('pkg.install', 'light'), 'run');

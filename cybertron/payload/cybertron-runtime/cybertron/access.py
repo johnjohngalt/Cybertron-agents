@@ -12,6 +12,7 @@ Three modes mirror the host permission model:
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -35,16 +36,31 @@ def is_external_scope(scope: str) -> bool:
     return scope.startswith(("/", "~")) or scope == ".." or scope.startswith("../")
 
 
+def fs_is_case_insensitive() -> bool:
+    """True where the default filesystem folds path case.
+
+    Matches ``scheduler_v6.scopes_overlap``: macOS and Windows. A Linux file
+    literally named ``.GIT`` is not repository metadata.
+    """
+    return sys.platform in {"darwin", "win32"}
+
+
+def fold_path_part(part: str) -> str:
+    return part.casefold() if fs_is_case_insensitive() else part
+
+
 def hard_denied(scope: str) -> bool:
     """Reject generated config, VCS metadata, and run state in every mode."""
-    parts = [part for part in scope.replace("\\", "/").split("/") if part]
-    if any(part in {".git", ".opencode", "opencode.jsonc"} for part in parts):
+    parts = [fold_path_part(part) for part in scope.replace("\\", "/").split("/") if part]
+    protected = {fold_path_part(name) for name in (".git", ".opencode", "opencode.jsonc")}
+    if any(part in protected for part in parts):
         return True
-    if parts[-2:] == ["cybertron", "registry.py"]:
+    if parts[-2:] == [fold_path_part("cybertron"), fold_path_part("registry.py")]:
         return True
-    return any(parts[index] == ".cybertron" and (
-        parts[index + 1] in HOST_STATE_DIRECTORIES or parts[index + 1] == "project.json"
-    ) for index in range(len(parts) - 1))
+    state_names = {fold_path_part(name) for name in (*HOST_STATE_DIRECTORIES, "project.json")}
+    cybertron = fold_path_part(".cybertron")
+    return any(parts[index] == cybertron and parts[index + 1] in state_names
+               for index in range(len(parts) - 1))
 
 
 def resolve_scope(scope: str, workspace: Path) -> Path:

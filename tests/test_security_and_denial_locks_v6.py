@@ -160,6 +160,9 @@ class SecurityAndDenialLockTests(unittest.TestCase):
         self.assertEqual(infer("shell", {"command": "make flash"}, Path(".")), ["device"])
         self.assertEqual(infer("shell", {"command": "cmake --build build --target flash"}, Path(".")), ["device"])
         self.assertEqual(infer("shell", {"command": "pio run --target upload"}, Path(".")), ["device"])
+        self.assertEqual(infer("shell", {"command": "git.exe push origin main"}, Path(".")), ["vcs.push"])
+        self.assertEqual(infer("shell", {"command": "sudo git -C repo push origin main"}, Path(".")), ["vcs.push"])
+        self.assertEqual(infer("shell", {"command": "FOO=bar make flash"}, Path(".")), ["device"])
         self.assertEqual(infer("edit", {"file_path": "/tmp/outside.py"}, Path(".")), ["write.expand"])
 
         self.assertEqual(infer("shell", {"command": 'grep -r "ssh" docs/'}, Path(".")), [])
