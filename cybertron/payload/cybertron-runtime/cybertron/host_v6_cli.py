@@ -13,7 +13,27 @@ from .templates import bug_fix_template, read_only_scan_template
 from .profiles import CheckRejected, run_check
 
 
+def _configure_stdio() -> None:
+    """Decode and encode this bridge as UTF-8 before any stdin read.
+
+    Node writes JSON.stringify bytes and reads stdout as UTF-8. Before
+    Python 3.15 a Windows pipe uses the ANSI code page, so a Chinese
+    payload raises UnicodeDecodeError and the reply is not UTF-8.
+    errors stays strict. A BOM is rejected: the plugin does not send one.
+
+    The human CLIs (v6_cli, installer, model_cli) are left on the process
+    encoding. A Windows console already prints Unicode, and those commands
+    are not the pipe Node decodes.
+    """
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        reconfigure(encoding="utf-8", errors="strict")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     parser = argparse.ArgumentParser(prog="cybertron-v6-host")
     parser.add_argument("operation", choices=("plan", "plan_op", "state", "runs", "review_plan", "ask",
                                              "before", "after", "bind", "permission", "external_write",

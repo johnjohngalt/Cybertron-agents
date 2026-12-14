@@ -411,7 +411,8 @@ class RunStore:
         """Return validated Cybertron events without host transcript contents."""
         directory, metadata = self._locate(run_id)
         self._replay(directory, metadata)
-        return [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
+        return [json.loads(line) for line in
+                (directory / "events.jsonl").read_text(encoding="utf-8").splitlines()]
 
     def verify(self, run_id: str) -> dict:
         result = self.show(run_id)

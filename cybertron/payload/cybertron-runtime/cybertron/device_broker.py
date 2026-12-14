@@ -166,7 +166,7 @@ class DeviceBroker:
         if not path.is_file():
             return {}
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, TypeError) as exc:
             raise DeviceRejected("approval ledger is corrupt") from exc
         if not isinstance(data, dict):
@@ -182,7 +182,7 @@ class DeviceBroker:
             "used_at_utc": self.clock(),
         }
         temporary = self._approvals_path().with_suffix(".tmp")
-        temporary.write_text(json.dumps(used, sort_keys=True, indent=2))
+        temporary.write_text(json.dumps(used, sort_keys=True, indent=2), encoding="utf-8")
         os.replace(temporary, self._approvals_path())
 
     # -- tool execution -------------------------------------------------
@@ -240,7 +240,7 @@ class DeviceBroker:
         full_path = self.output_dir / "preflight-full.bin"
         receipt = self._read(full_path, target.flash_start,
                              target.flash_end - target.flash_start)
-        (self.output_dir / "preflight.log").write_text(receipt.output)
+        (self.output_dir / "preflight.log").write_text(receipt.output, encoding="utf-8")
         self._ok(receipt, "preflight read")
         expected = target.flash_end - target.flash_start
         if receipt.file_bytes != expected:
@@ -435,5 +435,6 @@ class DeviceBroker:
                                "bytes": plan.rollback.size_bytes},
         }
         (self.output_dir / "device-result.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+            json.dumps(result, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
         return result

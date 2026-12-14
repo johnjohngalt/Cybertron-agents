@@ -231,7 +231,7 @@ def _doctor(args) -> int:
             print(f"角色配置与编队不一致: {agent}")
             return 1
     command = base / "commands" / "cybertron.md"
-    if not command.is_file() or f"\nmodel: {profile['agents']['prima']}\n" not in command.read_text():
+    if not command.is_file() or f"\nmodel: {profile['agents']['prima']}\n" not in command.read_text(encoding="utf-8"):
         print("/cybertron 命令模型与 prima 不一致")
         return 1
     try:
