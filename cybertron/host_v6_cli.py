@@ -9,8 +9,10 @@ import sys
 from pathlib import Path
 
 from .host_v6 import HostBridgeError, PlanValidationError, V6HostBridge
+from .project_config import ProjectConfigError, load_project_config
 from .templates import bug_fix_template, read_only_scan_template
 from .profiles import CheckRejected, run_check
+from .worktree import WorktreeError
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,17 +25,21 @@ def main(argv: list[str] | None = None) -> int:
                                              "grant_revoke", "grants", "intercept",
                                              "gate_tool", "capabilities", "planning_tools", "verify_acceptance",
                                              "planning_handoff", "review_read", "delete_path",
-                                             "worktree_merge", "milestone"))
+                                             "worktree_merge", "milestone",
+                                             "approve_plan", "cancel_run", "recover_dispatch"))
     parser.add_argument("--project", type=Path, required=True)
     args = parser.parse_args(argv)
     data = json.load(sys.stdin)
     bridge = V6HostBridge(args.project) if args.operation != "check" else None
     try:
         if args.operation == "check":
-            result = (V6HostBridge(args.project).check(
-                data["run_id"], data["target"], data.get("call_id"),
-                data.get("node_id"), data.get("child_session_id"))
-                      if data.get("run_id") else run_check(args.project, data["target"]))
+            if data.get("run_id"):
+                result = V6HostBridge(args.project).check(
+                    data["run_id"], data["target"], data.get("call_id"),
+                    data.get("node_id"), data.get("child_session_id"))
+            else:
+                cfg = load_project_config(args.project)
+                result = run_check(args.project, data["target"], in_place=cfg.in_place_checks)
         elif args.operation == "fenced_shell":
             def cancel(_signum, _frame):
                 raise KeyboardInterrupt
@@ -49,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
                 data["run_id"], data["node_id"], data["kind"],
                 data.get("scope"), data.get("constraints"),
                 data.get("reason", ""), data.get("ttl_seconds"),
-                data.get("mode", "once"))
+                data.get("mode"))
         elif args.operation == "grant_approve":
             result = bridge.grant_approve(
                 data["run_id"], data["request_id"],
@@ -99,6 +105,18 @@ def main(argv: list[str] | None = None) -> int:
             action = data["action"]
             kwargs = {k: v for k, v in data.items() if k != "action"}
             result = bridge.milestone(action, **kwargs)
+        elif args.operation == "approve_plan":
+            result = bridge.approve_plan(
+                data["run_id"],
+                approver=data.get("approver", "human"),
+                via=data.get("via", "host"))
+        elif args.operation == "cancel_run":
+            result = bridge.cancel_run(data["run_id"], reason=data.get("reason", ""))
+        elif args.operation == "recover_dispatch":
+            result = bridge.recover_dispatch(
+                data["run_id"],
+                call_id=data.get("call_id"),
+                reason=data.get("reason", "recovered orphaned dispatch"))
         elif args.operation == "metrics":
             result = V6HostBridge(args.project).metrics(data.get("run_id"))
         elif args.operation == "plan":
@@ -113,7 +131,8 @@ def main(argv: list[str] | None = None) -> int:
                     graph = bug_fix_template(
                         objective, tuple(template["write_scope"]),
                         lightweight=bool(data.get("adaptive_verification"))
-                        and access_mode in {None, "workspace-write"} and data.get("host", "opencode") == "opencode")
+                        and access_mode in {None, "workspace-write"}
+                        and data.get("host", "opencode") in {"opencode", "dsh"})
                     request_class = "bug-fix"
                 elif template.get("type") == "read_only_scan":
                     if template.get("write_scope"):
@@ -135,7 +154,8 @@ def main(argv: list[str] | None = None) -> int:
                 supersedes_run_id=data.get("supersedes_run_id"),
                 change_reason=data.get("change_reason", ""), seed_from_run_id=data.get("seed_from_run_id"),
                 planned_verification=bool(data.get("planned_verification")),
-                adaptive_verification=bool(data.get("adaptive_verification")), gates=data.get("gates"))
+                adaptive_verification=bool(data.get("adaptive_verification")), gates=data.get("gates"),
+                require_approval=bool(data.get("require_approval")))
         elif args.operation == "plan_op":
             result = bridge.plan_op(data["run_id"], data["operation"],
                                     planner_session_id=data.get("planner_session_id"))
@@ -179,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     except PlanValidationError as exc:
         print(json.dumps({"error": str(exc), "findings": exc.findings}, ensure_ascii=False))
         return 2
-    except (HostBridgeError, CheckRejected, KeyError, ValueError) as exc:
+    except (HostBridgeError, CheckRejected, ProjectConfigError, WorktreeError, KeyError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         return 2
     print(json.dumps(result, ensure_ascii=False))

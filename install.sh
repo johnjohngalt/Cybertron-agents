@@ -7,10 +7,41 @@ REPO="zhiwenC125/Cybertron-agents"
 MODE="global"
 PROJECT_DIR="."
 APPLY=0
-VERSION="v0.11.2"
+VERSION="v0.12.0"
 EXPECTED_SHA256=""
 DOCTOR=0
 ALLOW_DUPLICATE=0
+TMP_DIR=""
+CHANGED_TARGETS=()
+CHANGED_KINDS=()
+CHANGED_BACKUPS=()
+DONE=0
+
+resolve_dir() {
+  if [ -d "$1" ]; then
+    (cd "$1" && pwd)
+  else
+    python3 -c 'import os,sys; print(os.path.abspath(sys.argv[1]))' "$1"
+  fi
+}
+
+cleanup_and_rollback() {
+  if [ "${DONE:-0}" != "1" ] && [ "${#CHANGED_TARGETS[@]}" -gt 0 ]; then
+    for ((i=${#CHANGED_TARGETS[@]}-1; i>=0; i--)); do
+      target="${CHANGED_TARGETS[$i]}"
+      if [ "${CHANGED_KINDS[$i]}" = "new" ]; then
+        rm -f "$target"
+      else
+        cp "${CHANGED_BACKUPS[$i]}" "$target"
+        rm -f "${CHANGED_BACKUPS[$i]}"
+      fi
+    done
+  fi
+  if [ -n "${TMP_DIR:-}" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup_and_rollback EXIT
 
 usage() {
   cat <<'EOF'
@@ -24,7 +55,7 @@ Cybertron 安装脚本
   --project DIR         安装到 DIR/.opencode（需显式指定；默认全局）
   --apply               真正写入文件（默认只预览）
   --dry-run             只预览（默认）
-  --version REF         指定 tag（默认 v0.11.2）；分支仅用于显式开发测试
+  --version REF         指定 tag（默认 v0.12.0）；分支仅用于显式开发测试
   --sha256 HEX          校验下载归档的 SHA-256
   --allow-duplicate     允许全局与项目同时安装（不推荐）
   --doctor              只检查本地安装，不下载或写入
@@ -42,11 +73,24 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --global) MODE="global" ;;
     --project)
+      if [ $# -lt 2 ] || [[ "${2:-}" == -* ]]; then
+        echo "--project 需要一个目录参数" >&2
+        usage >&2
+        exit 2
+      fi
       MODE="project"
-      PROJECT_DIR="${2:?--project 需要一个目录参数}"
+      PROJECT_DIR="$2"
       shift
       ;;
-    --project=*) MODE="project"; PROJECT_DIR="${1#*=}" ;;
+    --project=*)
+      MODE="project"
+      PROJECT_DIR="${1#*=}"
+      if [ -z "$PROJECT_DIR" ]; then
+        echo "--project 需要一个目录参数" >&2
+        usage >&2
+        exit 2
+      fi
+      ;;
     --apply) APPLY=1 ;;
     --dry-run) APPLY=0 ;;
     --allow-duplicate) ALLOW_DUPLICATE=1 ;;
@@ -67,6 +111,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+PROJECT_DIR="$(resolve_dir "$PROJECT_DIR")"
 if [ "$MODE" = "global" ]; then
   BASE="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
   OTHER="$PROJECT_DIR/.opencode"
@@ -113,7 +158,6 @@ if [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/.opencode/agents" ]; then
 else
   echo "本地未找到 .opencode/，改为下载归档: $REPO@$VERSION"
   TMP_DIR="$(mktemp -d)"
-  trap 'rm -rf "$TMP_DIR"' EXIT
   if [[ "$VERSION" == v* ]]; then
     ARCHIVE_URL="https://github.com/$REPO/archive/refs/tags/$VERSION.tar.gz"
   else
@@ -174,23 +218,46 @@ if [ -L "$BASE/cybertron-runtime" ]; then
   exit 2
 fi
 
-CHANGED_TARGETS=()
-CHANGED_KINDS=()
-CHANGED_BACKUPS=()
-DONE=0
-rollback() {
-  if [ "$DONE" = "1" ]; then return; fi
-  for ((i=${#CHANGED_TARGETS[@]}-1; i>=0; i--)); do
-    target="${CHANGED_TARGETS[$i]}"
-    if [ "${CHANGED_KINDS[$i]}" = "new" ]; then
-      rm -f "$target"
+install_file() {
+  local src="$1"
+  local target="$2"
+  local target_dir
+  target_dir="$(dirname "$target")"
+  if [ -L "$target_dir" ] || [ -L "$target" ]; then
+    echo "拒绝符号链接安装目标: $target" >&2
+    exit 2
+  fi
+  if [ -e "$target" ]; then
+    if cmp -s "$src" "$target"; then
+      echo "  = $target"
+      SAME=$((SAME + 1))
     else
-      cp "${CHANGED_BACKUPS[$i]}" "$target"
-      rm -f "${CHANGED_BACKUPS[$i]}"
+      echo "  ~ $target (保留编号备份后覆盖)"
+      UPD=$((UPD + 1))
+      if [ "$APPLY" = "1" ]; then
+        mkdir -p "$target_dir"
+        index=1
+        while [ -e "$target.bak.$index" ]; do index=$((index + 1)); done
+        backup="$target.bak.$index"
+        cp "$target" "$backup"
+        CHANGED_TARGETS+=("$target")
+        CHANGED_KINDS+=("update")
+        CHANGED_BACKUPS+=("$backup")
+        cp "$src" "$target"
+      fi
     fi
-  done
+  else
+    echo "  + $target"
+    NEW=$((NEW + 1))
+    if [ "$APPLY" = "1" ]; then
+      mkdir -p "$target_dir"
+      CHANGED_TARGETS+=("$target")
+      CHANGED_KINDS+=("new")
+      CHANGED_BACKUPS+=("")
+      cp "$src" "$target"
+    fi
+  fi
 }
-trap rollback EXIT
 
 for kind in agents commands plugins cybertron-runtime; do
   src_dir="$SRC/.opencode/$kind"
@@ -212,40 +279,39 @@ for kind in agents commands plugins cybertron-runtime; do
   for f in "${files[@]}"; do
     [ -e "$f" ] || continue
     name="$(basename "$f")"
-    target="$target_dir/$name"
-    if [ -L "$target" ]; then echo "拒绝符号链接安装目标: $target" >&2; exit 2; fi
-    if [ -e "$target" ]; then
-      if cmp -s "$f" "$target"; then
-        echo "  = $target"
-        SAME=$((SAME + 1))
-      else
-        echo "  ~ $target (保留编号备份后覆盖)"
-        UPD=$((UPD + 1))
-        if [ "$APPLY" = "1" ]; then
-          mkdir -p "$target_dir"
-          index=1
-          while [ -e "$target.bak.$index" ]; do index=$((index + 1)); done
-          backup="$target.bak.$index"
-          cp "$target" "$backup"
-          CHANGED_TARGETS+=("$target")
-          CHANGED_KINDS+=("update")
-          CHANGED_BACKUPS+=("$backup")
-          cp "$f" "$target"
-        fi
-      fi
-    else
-      echo "  + $target"
-      NEW=$((NEW + 1))
-      if [ "$APPLY" = "1" ]; then
-        mkdir -p "$target_dir"
-          CHANGED_TARGETS+=("$target")
-          CHANGED_KINDS+=("new")
-          CHANGED_BACKUPS+=("")
-        cp "$f" "$target"
-      fi
-    fi
+    install_file "$f" "$target_dir/$name"
   done
 done
+
+walk_dsh_files() {
+  local dir="$1"
+  local rel_prefix="$2"
+  local entry name rel
+  for entry in "$dir"/*; do
+    [ -e "$entry" ] || continue
+    name="$(basename "$entry")"
+    case "$name" in
+      __pycache__|.DS_Store|*.pyc|*.pyo) continue ;;
+    esac
+    rel="${rel_prefix:+$rel_prefix/}$name"
+    if [ -d "$entry" ]; then
+      if [ -L "$dsh_base/$rel" ]; then
+        echo "拒绝符号链接安装目录: $dsh_base/$rel" >&2
+        exit 2
+      fi
+      walk_dsh_files "$entry" "$rel"
+    elif [ -f "$entry" ]; then
+      install_file "$entry" "$dsh_base/$rel"
+    fi
+  done
+}
+
+dsh_src="$SRC/cybertron/dsh_adapter"
+if [ -d "$dsh_src" ]; then
+  dsh_base="$BASE/dsh-adapter"
+  if [ -L "$dsh_base" ]; then echo "拒绝符号链接安装目录: $dsh_base" >&2; exit 2; fi
+  walk_dsh_files "$dsh_src" ""
+fi
 
 if [ -e "$CONFIG" ]; then
   echo "  = $CONFIG (已有配置，保持原字节)"

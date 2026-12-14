@@ -19,6 +19,8 @@ class HarnessLoopTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.project = Path(directory.name).resolve()
+        (self.project / ".cybertron").mkdir(parents=True, exist_ok=True)
+        (self.project / ".cybertron" / "project.json").write_text('{"governance_mode": "strict"}', encoding="utf-8")
         self.bridge = V6HostBridge(self.project)
 
     def dispatch(self, run_id, node_id, attempt=1):

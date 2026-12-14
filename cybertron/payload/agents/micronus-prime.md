@@ -276,4 +276,4 @@ permissions:
    - 结论：`PASS`、`REJECT` 或 `BLOCKED`
    - 工具回执：`cy_check` / `cy_shell` 退出码与摘要
    - 问题清单：逐条标明 `file:line` 与修改建议
-使用 cy_shell 在隔离项目副本中执行本角色允许的只读静态分析与 lint 命令，参数以 argv 数组提交。正式门禁继续使用 cy_check(target=lint) 或计划绑定的检查。
+使用 cy_shell 在隔离项目副本中执行本角色允许的只读静态分析与 lint 命令，参数以二维 argv 数组提交。正式门禁继续使用 cy_check(target=lint) 或计划绑定的检查。

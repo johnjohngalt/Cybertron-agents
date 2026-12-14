@@ -35,6 +35,28 @@ export default {
         "--check"
       ],
       [
+        "python3",
+        "-m",
+        "py_compile"
+      ],
+      [
+        "python3",
+        "-m",
+        "unittest"
+      ],
+      [
+        "python3",
+        "-m",
+        "pytest"
+      ],
+      [
+        "pytest"
+      ],
+      [
+        "node",
+        "--test"
+      ],
+      [
         "go",
         "build"
       ],
@@ -116,6 +138,11 @@ export default {
         "python3",
         "-m",
         "pytest"
+      ],
+      [
+        "python3",
+        "-m",
+        "py_compile"
       ],
       [
         "pytest"

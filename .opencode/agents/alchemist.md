@@ -279,4 +279,4 @@ permissions:
    - 状态：`DONE`、`FAILED` 或 `BLOCKED`
    - 变更测试文件：实际修改路径（如有）
    - 真实回执：命令、`cy_check` 结果、退出码与失败用例摘要
-使用 cy_shell 在隔离项目副本中执行本角色允许的单元测试命令，参数以 argv 数组提交。正式门禁继续使用 cy_check(target=test|sim) 或计划绑定的检查。
+使用 cy_shell 在隔离项目副本中执行本角色允许的单元测试命令，参数以二维 argv 数组提交（如 `[["python3", "-m", "unittest", "discover", "-s", "tests"]]`），`cwd` 留空或传 `"."`。正式门禁继续使用 cy_check(target=test|sim) 或计划绑定的检查。

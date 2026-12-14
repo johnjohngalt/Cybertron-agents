@@ -27,7 +27,10 @@ def node(**overrides):
 class GrantTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.bridge = V6HostBridge(Path(self.temp.name))
+        project = Path(self.temp.name)
+        (project / ".cybertron").mkdir(parents=True, exist_ok=True)
+        (project / ".cybertron" / "project.json").write_text('{"governance_mode": "strict"}', encoding="utf-8")
+        self.bridge = V6HostBridge(project)
         self.plan = self.bridge.plan(node().to_dict(), "host-session",
                                      objective="write docs")
         self.run_id = self.plan["run_id"]

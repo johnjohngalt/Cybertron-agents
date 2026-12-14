@@ -1,15 +1,15 @@
 # Cybertron 开发状态
 
-当前版本为 **0.11.2**，主开发分支为 `main`，`v0.11.2` 对应最新发布提交。[发布说明](docs/releases/v0.11.2.md) · [文档目录](docs/README.md)
+当前版本为 **0.12.0**，主开发分支为 `main`，`v0.12.0` 对应本轮发布准备提交。[发布说明](docs/releases/v0.12.0.md) · [文档目录](docs/README.md)
 
 ## 已交付
 
 | 范围 | 当前状态与证据 |
 | --- | --- |
-| OpenCode V2 日常软件任务 | Prima 默认入口与 Thirteenth 直接规划协同工作；支持动态任务图、并行 `git worktree` 隔离与 MR/PR 审批卡、`.cybertron/project.json` 自定义写根目录与检查目标、`.cybertron/knowledge/**` 跨 Run 架构记忆、受控依赖安装（`pkg.install`）、里程碑与 `vcs.write` Git 检查点、裸标准库 Python `test` 门禁识别及 `accept` 拆分诊断，已完成 `0.11.2` 真机冒烟全链路验收。[架构说明](design/cybertron_13_primes_architecture.md) · [0.11.2 发布说明](docs/releases/v0.11.2.md) |
-| DeepSeek Harness (DSH) | 随包分发单一 `Cybertron` preset，通过 `roles_manifest.mjs`、`subagent/start` / `subagent/end`、`ctx.tools.guard` 与 `when` 门禁在隔离工作区/Worktree 内动态实例化全部 13 个天尊；提供完整 17 个严格 JSON Schema `cy_*` 工具、原生 `ctx.approval.request` 审批卡、`thirteenth` 冷恢复与 `expected_content` SHA-256 防误钉校验。[DSH 适配器说明](cybertron/dsh_adapter/docs/DETAIL.md) |
-| 角色权限与质量门禁 | 角色注册表、宿主权限、并行 Worktree 隔离、受控 `cy_shell`（macOS `sandbox-exec`）与来源校验已接入；`solus-prime`/`alchemist`/`nexus-prime` 具备受敏感路径拒访保护的只读检索。[权限说明](design/role-capability-matrix.md) · [阶段 5](docs/stages/05-quality-gates.md) |
-| 安装、模型配置与 CLI | npm、PyPI 和 GitHub Release 已发布 `0.11.2`；模型编队支持全局、项目覆盖和回滚；`cybertron v6 runs/show/grants/lineage` 支持 `CYBERTRON_PROJECT_CWD`、macOS `/tmp` 软链接归一及异常 run 告警。[安装与升级](docs/packaging-and-installation.md) |
+| OpenCode V2 日常软件任务 | Prima 默认入口与 Thirteenth 直接规划协同工作；支持动态任务图、三级治理模式（`governance_mode`）、`cy_cancel` 与运行时熔断、并行 `git worktree` 隔离与 MR/PR 审批卡、`.cybertron/project.json` 自定义写根目录与检查目标、`.cybertron/knowledge/**` 跨 Run 架构记忆、受控依赖安装（`pkg.install`）、里程碑与 `vcs.write` Git 检查点，以及 `grant.denied` 拒绝锁死机制。[架构说明](design/cybertron_13_primes_architecture.md) · [0.12.0 发布说明](docs/releases/v0.12.0.md) |
+| DeepSeek Harness (DSH) | 随包分发单一 `Cybertron` preset，通过 `roles_manifest.mjs`、`subagent/start` / `subagent/end`、`ctx.tools.guard` 与 `when` 门禁在隔离工作区/Worktree 内动态实例化全部 13 个天尊；提供完整严格 JSON Schema `cy_*` 工具（含 `cy_cancel`、`cy_state(wait=true)`）、原生 `ctx.approval.request` 审批卡、多槽位并行授权、Reviewer/Acceptance 内核上下文注入及运行时熔断保护。[DSH 适配器说明](cybertron/dsh_adapter/docs/DETAIL.md) |
+| 角色权限与质量门禁 | 角色注册表、宿主权限、并行 Worktree 隔离、受控 `cy_shell`（macOS `sandbox-exec` + `shlex` 命令门禁）与来源校验已接入；`solus-prime`/`alchemist`/`nexus-prime` 具备受敏感路径与符号链接拒访保护的只读检索。[权限说明](design/role-capability-matrix.md) · [阶段 5](docs/stages/05-quality-gates.md) |
+| 安装、模型配置与 CLI | 准备 `0.12.0` 双通道（npm、PyPI 与 GitHub Release）及 Clean Payload 校验；模型编队支持全局、项目覆盖和回滚；`install.sh` / `cybertron` 完整打包并定位 `dsh-adapter`，`cybertron v6 show` 展示 `governance_mode` 与快速短/全 UUID 解析。[安装与升级](docs/packaging-and-installation.md) |
 | 飞书 | 自建应用在专用测试空间完成网关读写；按 Wiki 空间授权启用。[用户指南](docs/feishu-setup.md) · [历史回执](docs/stages/06-feishu-acceptance.json) |
 | STM32 最小设备闭环 | 历史阶段已验证最小 App 的受控烧录、SRAM 心跳和原固件恢复。[设备阶段记录](docs/stages/07-deployment.md) |
 

@@ -41,6 +41,8 @@ class PkgInstallTests(unittest.TestCase):
     def test_gate_tool_requires_human_pkg_install_grant(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()
+            (project / ".cybertron").mkdir(parents=True, exist_ok=True)
+            (project / ".cybertron" / "project.json").write_text('{"governance_mode": "strict"}', encoding="utf-8")
             bridge = V6HostBridge(project)
             state = bridge.plan({
                 "node_id": "deps", "kind": "task", "capability": "build.config", "role": "nexus-prime",
@@ -84,6 +86,8 @@ class MilestoneTests(unittest.TestCase):
     def test_milestone_lifecycle_surfaces_checkpoint_after_run_completion(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()
+            (project / ".cybertron").mkdir(parents=True, exist_ok=True)
+            (project / ".cybertron" / "project.json").write_text('{"governance_mode": "strict"}', encoding="utf-8")
             bridge = V6HostBridge(project)
             ms = bridge.milestone("create", milestone_id="v1", title="Release v1", stages=[
                 {"stage_id": "docs", "title": "Docs stage"},

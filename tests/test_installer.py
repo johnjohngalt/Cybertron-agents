@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cybertron.installer import apply_install, resolve_payload
+from cybertron.installer import apply_install, plan, resolve_payload
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -257,6 +257,82 @@ try {
         with patch("cybertron.installer.download_payload", return_value=self.tmp) as download:
             self.assertEqual(resolve_payload("", "v0.1.1", "abc"), self.tmp)
             download.assert_called_once_with("v0.1.1", "abc")
+
+    def test_plan_accepts_repo_opencode_checkout_without_plugins_dir(self):
+        target = self.tmp / "repo-plan" / ".opencode"
+        items = plan(ROOT / ".opencode", target)
+        plugin_targets = {item[2].name for item in items if item[0] == "plugins"}
+        self.assertEqual(plugin_targets, {"cybertron.js", "hook_logic.mjs", "shell_policy.mjs"})
+
+    def test_doctor_fails_on_corrupt_config(self):
+        self.assertEqual(self.run_cli("init", "--apply", "--project", str(self.tmp)).returncode, 0)
+        (self.tmp / ".opencode" / "opencode.jsonc").write_text("{broken jsonc\n", encoding="utf-8")
+        py_doc = self.run_cli("doctor", "--project", str(self.tmp))
+        self.assertEqual(py_doc.returncode, 1)
+        self.assertIn("损坏", py_doc.stdout)
+        if shutil.which("node") and not os.environ.get("CYBERTRON_SANDBOX"):
+            js_doc = subprocess.run(
+                ["node", str(ROOT / "bin/cybertron.mjs"), "doctor", "--project", str(self.tmp)],
+                cwd=ROOT, env=self.env(), capture_output=True, text=True,
+            )
+            self.assertEqual(js_doc.returncode, 1)
+            self.assertIn("损坏", js_doc.stdout)
+
+    def test_shell_relative_project_installs_dsh_and_absolute_launcher(self):
+        project = self.tmp / "shell-rel"
+        project.mkdir()
+        installed = subprocess.run(
+            ["bash", str(ROOT / "install.sh"), "--apply", "--project", "."],
+            cwd=project, env=self.env(), capture_output=True, text=True,
+        )
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        dsh_pkg = project / ".opencode" / "dsh-adapter" / "package.json"
+        self.assertTrue(dsh_pkg.is_file())
+        launcher = project / ".opencode" / "bin" / "cybertron"
+        dsh_out = subprocess.run(
+            [str(launcher), "dsh", "path"],
+            cwd=self.tmp, env=self.env(), capture_output=True, text=True,
+        )
+        self.assertEqual(dsh_out.returncode, 0, dsh_out.stderr)
+        self.assertEqual(Path(dsh_out.stdout.strip()).resolve(), dsh_pkg.parent.resolve())
+
+    def test_cli_project_flag_validation_and_models_help(self):
+        py_help = self.run_cli("models", "--help")
+        self.assertEqual(py_help.returncode, 0, py_help.stderr)
+        self.assertIn("models", py_help.stdout)
+        sh_bad = subprocess.run(
+            ["bash", str(ROOT / "install.sh"), "--project", "--apply"],
+            cwd=ROOT, env=self.env(), capture_output=True, text=True,
+        )
+        self.assertNotEqual(sh_bad.returncode, 0)
+        self.assertFalse((self.tmp / "--apply").exists())
+        if shutil.which("node") and not os.environ.get("CYBERTRON_SANDBOX"):
+            js_bad = subprocess.run(
+                ["node", str(ROOT / "bin/cybertron.mjs"), "init", "--project", "--apply"],
+                cwd=ROOT, env=self.env(), capture_output=True, text=True,
+            )
+            self.assertEqual(js_bad.returncode, 2)
+            js_help = subprocess.run(
+                ["node", str(ROOT / "bin/cybertron.mjs"), "models", "--help"],
+                cwd=ROOT, env=self.env(), capture_output=True, text=True,
+            )
+            self.assertEqual(js_help.returncode, 0, js_help.stderr)
+            self.assertIn("models", js_help.stdout)
+
+    def test_bump_version_check_and_clean_package_guard(self):
+        res = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "bump_version.py"), "--check"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import verify_packages
+            with self.assertRaises(AssertionError):
+                verify_packages._assert_clean_files({"payload/dsh-adapter/__pycache__/x.pyc"}, "test")
+            verify_packages._assert_clean_files({"payload/dsh-adapter/index.js"}, "test")
+        finally:
+            sys.path.pop(0)
 
 
 if __name__ == "__main__":

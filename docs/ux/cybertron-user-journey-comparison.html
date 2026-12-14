@@ -1,0 +1,3413 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-view="both">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cybertron v0.11.2 用户旅程对比与架构 UX 根因分析</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --color-background: #0F172A;
+      --color-card: #1B2336;
+      --color-primary: #1E293B;
+      --color-secondary: #334155;
+      --color-muted: #272F42;
+      --color-foreground: #F8FAFC;
+      --color-muted-foreground: #94A3B8;
+      --color-border: #475569;
+      --color-accent: #22C55E;
+      --color-destructive: #EF4444;
+      --color-warning: #F59E0B;
+      --color-info: #38BDF8;
+
+      --text-accent: #4ADE80;
+      --text-destructive: #FCA5A5;
+      --text-warning: #FCD34D;
+      --text-info: #7DD3FC;
+
+      --bg-accent-soft: rgba(34, 197, 94, 0.12);
+      --bg-destructive-soft: rgba(239, 68, 68, 0.12);
+      --bg-warning-soft: rgba(245, 158, 11, 0.14);
+      --bg-info-soft: rgba(56, 189, 248, 0.12);
+
+      --border-accent-soft: rgba(34, 197, 94, 0.4);
+      --border-destructive-soft: rgba(239, 68, 68, 0.4);
+      --border-warning-soft: rgba(245, 158, 11, 0.45);
+      --border-info-soft: rgba(56, 189, 248, 0.4);
+
+      --header-backdrop: rgba(15, 23, 42, 0.88);
+      --shadow-card: 0 8px 24px rgba(2, 6, 23, 0.35);
+      --shadow-tooltip: 0 12px 32px rgba(2, 6, 23, 0.65);
+
+      --font-sans: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --transition-fast: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    html[data-theme="light"] {
+      --color-background: #F8FAFC;
+      --color-card: #FFFFFF;
+      --color-primary: #F1F5F9;
+      --color-secondary: #E2E8F0;
+      --color-muted: #F1F5F9;
+      --color-foreground: #0F172A;
+      --color-muted-foreground: #475569;
+      --color-border: #CBD5E1;
+      --color-accent: #16A34A;
+      --color-destructive: #DC2626;
+      --color-warning: #D97706;
+      --color-info: #0284C7;
+
+      --text-accent: #15803D;
+      --text-destructive: #B91C1C;
+      --text-warning: #B45309;
+      --text-info: #0369A1;
+
+      --bg-accent-soft: #ECFDF5;
+      --bg-destructive-soft: #FEF2F2;
+      --bg-warning-soft: #FFFBEB;
+      --bg-info-soft: #F0F9FF;
+
+      --border-accent-soft: #86EFAC;
+      --border-destructive-soft: #FCA5A5;
+      --border-warning-soft: #FCD34D;
+      --border-info-soft: #7DD3FC;
+
+      --header-backdrop: rgba(248, 250, 252, 0.92);
+      --shadow-card: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --shadow-tooltip: 0 10px 28px rgba(15, 23, 42, 0.14);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-size: 16px;
+      scroll-behavior: smooth;
+      max-width: 100%;
+      overflow-x: clip;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans);
+      background-color: var(--color-background);
+      color: var(--color-foreground);
+      line-height: 1.6;
+      max-width: 100%;
+      overflow-x: clip;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
+    }
+
+    button, a, input, select {
+      font-family: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--color-info);
+      outline-offset: 2px;
+    }
+
+    code, pre, .mono {
+      font-family: var(--font-mono);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Top Navbar */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background-color: var(--header-backdrop);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--color-border);
+      transition: background-color var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .navbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-info-soft);
+      border: 1px solid var(--border-info-soft);
+      color: var(--text-info);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-text {
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-size: 0.98rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin: 0;
+      line-height: 1.25;
+      color: var(--color-foreground);
+    }
+
+    .brand-sub {
+      font-size: 0.75rem;
+      color: var(--color-muted-foreground);
+      margin: 0;
+      line-height: 1.3;
+    }
+
+    .nav-links {
+      display: none;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .nav-links a {
+      text-decoration: none;
+      color: var(--color-muted-foreground);
+      font-size: 0.82rem;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      transition: color var(--transition-fast), background-color var(--transition-fast);
+      white-space: nowrap;
+    }
+
+    .nav-links a:hover {
+      color: var(--color-foreground);
+      background-color: var(--color-muted);
+    }
+
+    .nav-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      flex-wrap: wrap;
+      max-width: 100%;
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--color-muted-foreground);
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background-color var(--transition-fast), color var(--transition-fast);
+      white-space: nowrap;
+    }
+
+    .seg-btn:hover {
+      color: var(--color-foreground);
+    }
+
+    .seg-btn[aria-pressed="true"] {
+      background-color: var(--color-card);
+      color: var(--color-foreground);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+
+    .seg-btn[data-view-btn="before"][aria-pressed="true"] {
+      color: var(--text-destructive);
+      background-color: var(--bg-destructive-soft);
+    }
+
+    .seg-btn[data-view-btn="after"][aria-pressed="true"] {
+      color: var(--text-accent);
+      background-color: var(--bg-accent-soft);
+    }
+
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background-color: var(--color-primary);
+      color: var(--color-foreground);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 6px 11px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      transition: background-color var(--transition-fast), border-color var(--transition-fast);
+      white-space: nowrap;
+    }
+
+    .theme-toggle:hover {
+      background-color: var(--color-muted);
+    }
+
+    /* Main Sections */
+    main {
+      padding: 28px 0 64px;
+    }
+
+    .section {
+      margin-top: 44px;
+      scroll-margin-top: 78px;
+    }
+
+    .section:first-child {
+      margin-top: 0;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+
+    .section-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-info);
+      margin-bottom: 6px;
+    }
+
+    .section-title {
+      font-size: 1.4rem;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      margin: 0;
+      line-height: 1.3;
+    }
+
+    .section-desc {
+      margin: 6px 0 0;
+      font-size: 0.9rem;
+      color: var(--color-muted-foreground);
+      max-width: 78ch;
+    }
+
+    /* Hero */
+    .hero-card {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      box-shadow: var(--shadow-card);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--color-border);
+      background-color: var(--color-primary);
+      color: var(--color-muted-foreground);
+      line-height: 1.3;
+    }
+
+    .pill-info {
+      background-color: var(--bg-info-soft);
+      border-color: var(--border-info-soft);
+      color: var(--text-info);
+    }
+
+    .pill-accent {
+      background-color: var(--bg-accent-soft);
+      border-color: var(--border-accent-soft);
+      color: var(--text-accent);
+    }
+
+    .pill-destructive {
+      background-color: var(--bg-destructive-soft);
+      border-color: var(--border-destructive-soft);
+      color: var(--text-destructive);
+    }
+
+    .pill-warning {
+      background-color: var(--bg-warning-soft);
+      border-color: var(--border-warning-soft);
+      color: var(--text-warning);
+    }
+
+    .hero-title {
+      font-size: 1.65rem;
+      font-weight: 700;
+      line-height: 1.28;
+      margin: 0 0 10px;
+      letter-spacing: -0.02em;
+    }
+
+    .hero-lead {
+      margin: 0;
+      font-size: 0.95rem;
+      color: var(--color-muted-foreground);
+      max-width: 85ch;
+    }
+
+    .hero-principle {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.85rem;
+      color: var(--color-foreground);
+      flex-wrap: wrap;
+    }
+
+    .hero-principle strong {
+      color: var(--text-info);
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 18px;
+    }
+
+    .kpi-card {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color var(--transition-fast), transform var(--transition-fast);
+    }
+
+    .kpi-card:hover {
+      border-color: var(--color-info);
+    }
+
+    .kpi-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-label {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--color-foreground);
+      margin: 0;
+    }
+
+    .kpi-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius-sm);
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      color: var(--text-info);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .kpi-compare {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .kpi-row {
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      font-size: 0.8rem;
+      line-height: 1.45;
+    }
+
+    .kpi-row.before {
+      background-color: var(--bg-destructive-soft);
+      border-color: var(--border-destructive-soft);
+    }
+
+    .kpi-row.after {
+      background-color: var(--bg-accent-soft);
+      border-color: var(--border-accent-soft);
+    }
+
+    .kpi-tag {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 3px;
+    }
+
+    .kpi-row.before .kpi-tag {
+      color: var(--text-destructive);
+    }
+
+    .kpi-row.after .kpi-tag {
+      color: var(--text-accent);
+    }
+
+    .kpi-value {
+      font-weight: 600;
+      color: var(--color-foreground);
+      display: block;
+    }
+
+    .kpi-evidence {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid var(--color-border);
+      font-size: 0.72rem;
+      color: var(--color-muted-foreground);
+      font-family: var(--font-mono);
+      word-break: break-word;
+    }
+
+    /* View Mode visibility helpers */
+    html[data-view="before"] .lane-after,
+    html[data-view="before"] .kpi-row.after {
+      display: none !important;
+    }
+
+    html[data-view="after"] .lane-before,
+    html[data-view="after"] .kpi-row.before {
+      display: none !important;
+    }
+
+    /* Baseline strip */
+    .baseline-strip {
+      margin-top: 14px;
+      padding: 12px 16px;
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 0.82rem;
+    }
+
+    .baseline-metrics {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .baseline-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-foreground);
+    }
+
+    /* Root Cause Cards */
+    .rca-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn-ghost {
+      background-color: var(--color-primary);
+      color: var(--color-foreground);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background-color var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .btn-ghost:hover {
+      background-color: var(--color-muted);
+      border-color: var(--color-info);
+    }
+
+    .rca-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .rca-card {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      transition: border-color var(--transition-fast);
+    }
+
+    .rca-card[data-expanded="true"] {
+      border-color: var(--color-info);
+    }
+
+    .rca-head {
+      width: 100%;
+      background: transparent;
+      border: none;
+      color: inherit;
+      text-align: left;
+      padding: 16px 20px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      transition: background-color var(--transition-fast);
+    }
+
+    .rca-head:hover {
+      background-color: var(--color-primary);
+    }
+
+    .rca-head-main {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .rca-num {
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius-sm);
+      background-color: var(--bg-destructive-soft);
+      border: 1px solid var(--border-destructive-soft);
+      color: var(--text-destructive);
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 0.82rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .rca-title-wrap {
+      min-width: 0;
+    }
+
+    .rca-title {
+      margin: 0;
+      font-size: 1.02rem;
+      font-weight: 700;
+      line-height: 1.35;
+      color: var(--color-foreground);
+    }
+
+    .rca-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .rca-chevron {
+      color: var(--color-muted-foreground);
+      flex-shrink: 0;
+      margin-top: 4px;
+      transition: transform var(--transition-fast);
+    }
+
+    .rca-card[data-expanded="true"] .rca-chevron {
+      transform: rotate(180deg);
+      color: var(--text-info);
+    }
+
+    .rca-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      padding: 0 20px 18px;
+    }
+
+    .rca-box {
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      font-size: 0.84rem;
+    }
+
+    .rca-box-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 0 0 6px;
+    }
+
+    .rca-box.pain .rca-box-title { color: var(--text-destructive); }
+    .rca-box.root .rca-box-title { color: var(--text-warning); }
+    .rca-box.ux .rca-box-title { color: var(--text-accent); }
+
+    .rca-box p {
+      margin: 0;
+      color: var(--color-foreground);
+      line-height: 1.55;
+    }
+
+    .rca-evidence-drawer {
+      display: none;
+      padding: 14px 20px 18px;
+      border-top: 1px solid var(--color-border);
+      background-color: var(--color-muted);
+    }
+
+    .rca-card[data-expanded="true"] .rca-evidence-drawer {
+      display: block;
+    }
+
+    .evidence-heading {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-info);
+      margin: 0 0 10px;
+    }
+
+    .evidence-list {
+      margin: 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 0.82rem;
+    }
+
+    .evidence-list code {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 0.76rem;
+      color: var(--text-info);
+      word-break: break-all;
+    }
+
+    .v0112-callout {
+      margin-top: 16px;
+      padding: 16px 20px;
+      border-radius: var(--radius-lg);
+      background-color: var(--bg-warning-soft);
+      border: 1px solid var(--border-warning-soft);
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      font-size: 0.87rem;
+    }
+
+    .v0112-callout-icon {
+      color: var(--text-warning);
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .v0112-callout h3 {
+      margin: 0 0 4px;
+      font-size: 0.94rem;
+      color: var(--text-warning);
+    }
+
+    .v0112-callout p {
+      margin: 0;
+      color: var(--color-foreground);
+    }
+
+    /* Scenario Tabs */
+    .scenario-tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .scenario-tab {
+      background-color: var(--color-card);
+      color: var(--color-muted-foreground);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      text-align: left;
+      transition: all var(--transition-fast);
+    }
+
+    .scenario-tab:hover {
+      border-color: var(--color-info);
+      color: var(--color-foreground);
+    }
+
+    .scenario-tab[aria-selected="true"] {
+      background-color: var(--bg-info-soft);
+      border-color: var(--color-info);
+      color: var(--color-foreground);
+      box-shadow: 0 0 0 1px var(--color-info);
+    }
+
+    .scenario-tab-sub {
+      font-size: 0.74rem;
+      font-weight: 500;
+      color: var(--color-muted-foreground);
+      display: block;
+    }
+
+    /* Emotion Curve Card */
+    .chart-card {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-card);
+      position: relative;
+    }
+
+    .chart-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .chart-legend {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 0.8rem;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--color-foreground);
+      font-weight: 600;
+    }
+
+    .legend-line {
+      width: 18px;
+      height: 3px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .legend-line.before { background-color: var(--color-destructive); }
+    .legend-line.after { background-color: var(--color-accent); }
+
+    .chart-hint {
+      font-size: 0.76rem;
+      color: var(--color-muted-foreground);
+    }
+
+    .svg-wrap {
+      position: relative;
+      width: 100%;
+    }
+
+    #emotion-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      overflow: visible;
+    }
+
+    .chart-node-hit {
+      cursor: pointer;
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      z-index: 20;
+      pointer-events: none;
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      box-shadow: var(--shadow-tooltip);
+      width: 270px;
+      max-width: calc(100vw - 48px);
+      font-size: 0.78rem;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 150ms ease, transform 150ms ease;
+    }
+
+    .chart-tooltip.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .tooltip-title {
+      font-weight: 700;
+      font-size: 0.82rem;
+      margin-bottom: 6px;
+      color: var(--color-foreground);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tooltip-row {
+      padding: 6px 8px;
+      border-radius: 6px;
+      margin-top: 5px;
+      line-height: 1.4;
+    }
+
+    .tooltip-row.before {
+      background-color: var(--bg-destructive-soft);
+      border: 1px solid var(--border-destructive-soft);
+    }
+
+    .tooltip-row.after {
+      background-color: var(--bg-accent-soft);
+      border: 1px solid var(--border-accent-soft);
+    }
+
+    .stage-quick-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--color-border);
+    }
+
+    .stage-pill-btn {
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      color: var(--color-muted-foreground);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all var(--transition-fast);
+    }
+
+    .stage-pill-btn:hover {
+      color: var(--color-foreground);
+      border-color: var(--color-info);
+    }
+
+    .stage-pill-btn.active {
+      background-color: var(--bg-info-soft);
+      border-color: var(--color-info);
+      color: var(--text-info);
+    }
+
+    /* Swimlane Matrix */
+    .swimlane-card {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    .swimlane-topbar {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--color-border);
+      background-color: var(--color-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .swimlane-legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 0.76rem;
+    }
+
+    .gate-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.71rem;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 5px;
+      line-height: 1.3;
+      max-width: 100%;
+    }
+
+    .gate-soft {
+      background-color: var(--bg-destructive-soft);
+      border: 1px dashed var(--border-destructive-soft);
+      color: var(--text-destructive);
+    }
+
+    .gate-hard {
+      background-color: var(--bg-warning-soft);
+      border: 1px solid var(--border-warning-soft);
+      color: var(--text-warning);
+    }
+
+    .gate-clear {
+      background-color: var(--bg-accent-soft);
+      border: 1px solid var(--border-accent-soft);
+      color: var(--text-accent);
+    }
+
+    .gate-info {
+      background-color: var(--bg-info-soft);
+      border: 1px solid var(--border-info-soft);
+      color: var(--text-info);
+    }
+
+    .swimlane-scroll {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .swimlane-table {
+      width: 100%;
+      min-width: 1180px;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+
+    .swimlane-table th,
+    .swimlane-table td {
+      border-bottom: 1px solid var(--color-border);
+      border-right: 1px solid var(--color-border);
+      vertical-align: top;
+      padding: 11px 12px;
+      font-size: 0.79rem;
+      line-height: 1.48;
+      word-break: break-word;
+    }
+
+    .swimlane-table th:last-child,
+    .swimlane-table td:last-child {
+      border-right: none;
+    }
+
+    .swimlane-table tr:last-child td,
+    .swimlane-table tr:last-child th {
+      border-bottom: none;
+    }
+
+    .swimlane-row-label {
+      width: 122px;
+      background-color: var(--color-primary);
+      color: var(--color-foreground);
+      font-weight: 700;
+      font-size: 0.78rem;
+      text-align: left;
+      position: sticky;
+      left: 0;
+      z-index: 3;
+      border-right: 2px solid var(--color-border) !important;
+    }
+
+    .swimlane-stage-th {
+      background-color: var(--color-primary);
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--transition-fast);
+    }
+
+    .swimlane-stage-th:hover {
+      background-color: var(--color-muted);
+    }
+
+    .swimlane-stage-th.is-highlighted,
+    .swimlane-cell.is-highlighted {
+      background-color: rgba(56, 189, 248, 0.08);
+    }
+
+    .swimlane-stage-th.is-highlighted {
+      box-shadow: inset 0 -3px 0 var(--color-info);
+    }
+
+    .stage-th-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .stage-th-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--color-foreground);
+    }
+
+    .stage-scores {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .score-mini {
+      font-family: var(--font-mono);
+      font-size: 0.71rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+
+    .score-mini.before {
+      background-color: var(--bg-destructive-soft);
+      color: var(--text-destructive);
+    }
+
+    .score-mini.after {
+      background-color: var(--bg-accent-soft);
+      color: var(--text-accent);
+    }
+
+    .lane-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .lane-block {
+      padding: 8px 9px;
+      border-radius: var(--radius-sm);
+      border-left: 3px solid transparent;
+    }
+
+    .lane-before {
+      background-color: var(--bg-destructive-soft);
+      border-left-color: var(--color-destructive);
+    }
+
+    .lane-after {
+      background-color: var(--bg-accent-soft);
+      border-left-color: var(--color-accent);
+    }
+
+    .lane-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.69rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 4px;
+    }
+
+    .lane-before .lane-tag { color: var(--text-destructive); }
+    .lane-after .lane-tag { color: var(--text-accent); }
+
+    .lane-body {
+      margin: 0;
+      color: var(--color-foreground);
+    }
+
+    .lane-body code {
+      font-size: 0.72rem;
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      padding: 0 4px;
+      border-radius: 3px;
+    }
+
+    .emotion-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      font-size: 0.78rem;
+      margin-bottom: 4px;
+    }
+
+    .emotion-quote {
+      font-style: italic;
+      color: var(--color-foreground);
+      margin: 0;
+    }
+
+    /* Mobile Swimlane Cards (<768px) */
+    .swimlane-mobile {
+      display: none;
+      padding: 14px;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .mobile-stage-card {
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    .mobile-stage-card.is-highlighted {
+      border-color: var(--color-info);
+      box-shadow: 0 0 0 1px var(--color-info);
+    }
+
+    .mobile-stage-head {
+      padding: 12px 14px;
+      background-color: var(--color-muted);
+      border-bottom: 1px solid var(--color-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .mobile-stage-rows {
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .mobile-row-title {
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--text-info);
+      margin: 0 0 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    /* Governance Matrix */
+    .matrix-controls {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .tier-cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .tier-card {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      text-align: left;
+      color: inherit;
+      transition: all var(--transition-fast);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .tier-card:hover {
+      border-color: var(--color-info);
+    }
+
+    .tier-card.active {
+      border-color: var(--color-info);
+      background-color: var(--bg-info-soft);
+      box-shadow: 0 0 0 1px var(--color-info);
+    }
+
+    .tier-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tier-name {
+      font-family: var(--font-mono);
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: var(--color-foreground);
+    }
+
+    .tier-desc {
+      font-size: 0.8rem;
+      color: var(--color-muted-foreground);
+      margin: 0;
+    }
+
+    .matrix-card {
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    .matrix-scroll {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .matrix-table {
+      width: 100%;
+      min-width: 960px;
+      border-collapse: collapse;
+    }
+
+    .matrix-table th,
+    .matrix-table td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--color-border);
+      border-right: 1px solid var(--color-border);
+      text-align: left;
+      vertical-align: top;
+      font-size: 0.81rem;
+      line-height: 1.5;
+    }
+
+    .matrix-table th:last-child,
+    .matrix-table td:last-child {
+      border-right: none;
+    }
+
+    .matrix-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .matrix-table thead th {
+      background-color: var(--color-primary);
+      font-weight: 700;
+      font-size: 0.8rem;
+      color: var(--color-foreground);
+    }
+
+    .matrix-table .col-active {
+      background-color: rgba(56, 189, 248, 0.08);
+    }
+
+    .matrix-row-hard {
+      background-color: rgba(245, 158, 11, 0.04);
+    }
+
+    .matrix-mobile {
+      display: none;
+      padding: 14px;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .matrix-m-card {
+      background-color: var(--color-primary);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .matrix-m-card.hard {
+      border-color: var(--border-warning-soft);
+    }
+
+    .matrix-m-tiers {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .matrix-m-tier {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      background-color: var(--color-card);
+      border: 1px solid var(--color-border);
+      font-size: 0.8rem;
+    }
+
+    .matrix-m-tier.col-active {
+      border-color: var(--color-info);
+      background-color: var(--bg-info-soft);
+    }
+
+    /* Footer */
+    .footer {
+      margin-top: 48px;
+      padding: 20px 0 36px;
+      border-top: 1px solid var(--color-border);
+      font-size: 0.78rem;
+      color: var(--color-muted-foreground);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* Responsive Breakpoints */
+    @media (min-width: 1120px) {
+      .nav-links {
+        display: flex;
+      }
+    }
+
+    @media (max-width: 1100px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .rca-summary-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 767px) {
+      .container {
+        padding: 0 14px;
+      }
+      .hero-card {
+        padding: 18px 16px;
+      }
+      .hero-title {
+        font-size: 1.32rem;
+      }
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+      .tier-cards {
+        grid-template-columns: 1fr;
+      }
+      .swimlane-scroll {
+        display: none;
+      }
+      .swimlane-mobile {
+        display: flex;
+      }
+      .matrix-scroll {
+        display: none;
+      }
+      .matrix-mobile {
+        display: flex;
+      }
+      .segmented {
+        max-width: 100%;
+      }
+      #matrix-filter-group {
+        width: 100%;
+      }
+      #matrix-filter-group .seg-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+      }
+      .seg-btn {
+        padding: 5px 8px;
+        font-size: 0.74rem;
+        max-width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar" role="banner">
+    <div class="container navbar-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1 class="brand-title">Cybertron v0.11.2 用户旅程与架构 UX 对比</h1>
+          <p class="brand-sub">基于仓库源码与验收实测的全链路诊断与改造蓝图</p>
+        </div>
+      </div>
+
+      <nav class="nav-links" aria-label="页面模块导航">
+        <a href="#kpi-section">高管指标</a>
+        <a href="#rca-section">五大根因</a>
+        <a href="#curve-section">情绪曲线</a>
+        <a href="#swimlane-section">旅程泳道</a>
+        <a href="#governance-section">三档矩阵</a>
+      </nav>
+
+      <div class="nav-controls">
+        <div class="segmented" role="group" aria-label="视图对比模式切换">
+          <button type="button" class="seg-btn" data-view-btn="both" aria-pressed="true">并排对比</button>
+          <button type="button" class="seg-btn" data-view-btn="before" aria-pressed="false">仅看改造前</button>
+          <button type="button" class="seg-btn" data-view-btn="after" aria-pressed="false">仅看改造后</button>
+        </div>
+        <button type="button" id="theme-toggle" class="theme-toggle" aria-pressed="false" aria-label="切换亮暗主题">
+          <span id="theme-icon" aria-hidden="true"></span>
+          <span id="theme-label">浅色模式</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Module 2: Hero & KPI Cards -->
+    <section id="kpi-section" class="section" aria-labelledby="hero-heading">
+      <div class="hero-card">
+        <div class="hero-top">
+          <div>
+            <div class="hero-badges">
+              <span class="pill pill-info">基线版本: Cybertron v0.11.2</span>
+              <span class="pill pill-accent">目标: 去无谓仪式，留不可逆红线</span>
+              <span class="pill">全部指标核验自源码与验收 JSON</span>
+            </div>
+            <h2 id="hero-heading" class="hero-title">为什么 v0.11.2 轻量化 Harness Loop 后，日常开发依然沉重？</h2>
+            <p class="hero-lead">
+              v0.11.2 移除了独立计划评审与部分模板误锁，但底层三大结构未动：控制面强制跨会话接力、按目录拆分源码与测试、以及基于 200 行/多模块阈值的中途重规划雪崩。真正的解法不是撤掉安全护栏，而是区分“可逆操作”与“不可逆硬红线”。
+            </p>
+          </div>
+        </div>
+        <div class="hero-principle">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-info); flex-shrink: 0;" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>
+          </svg>
+          <span><strong>核心 UX 设计准则：</strong>可逆工作区修改靠 Git 与轻量撤销兜底，日常零打断；不可逆硬红线（敏感密钥、项目外路径、真机烧录、`git push`、防伪造回执）在所有档位 100% 锁死，仅将两步异常链升级为原位单步审批卡。</span>
+        </div>
+      </div>
+
+      <div class="kpi-grid" id="kpi-grid" aria-label="核心量化对比指标"></div>
+
+      <div class="baseline-strip">
+        <div class="baseline-metrics">
+          <span class="baseline-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-accent);" aria-hidden="true">
+              <polyline points="20 6 9 17 4 12"/>
+            </svg>
+            <span><strong>自动化基线验收：</strong>Python <code>unittest</code> <strong>343 项</strong>（0.9.0 为 329 项）+ Node 插件测试 <strong>13 项</strong></span>
+          </span>
+        </div>
+        <span class="mono" style="font-size: 0.74rem; color: var(--color-muted-foreground);">
+          docs/testing/cybertron-0.10.0-release-validation.json:43-44 · harness-loop-release-validation.json:65-66
+        </span>
+      </div>
+    </section>
+
+    <!-- Module 3: 5 Root Causes -->
+    <section id="rca-section" class="section" aria-labelledby="rca-heading">
+      <div class="section-header">
+        <div>
+          <div class="section-kicker">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+            </svg>
+            根本原因深度解剖
+          </div>
+          <h2 id="rca-heading" class="section-title">7 大底层架构与交互病因</h2>
+          <p class="section-desc">点击卡片展开查看精确到行号的仓库源码证据，定位每一处前台体验阻力背后的架构假设冲突。</p>
+        </div>
+        <div class="rca-actions">
+          <button type="button" id="toggle-all-rca" class="btn-ghost">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+            <span>展开全部证据</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="rca-list" id="rca-list"></div>
+
+      <div class="v0112-callout">
+        <span class="v0112-callout-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+        </span>
+        <div>
+          <h3>为什么 v0.11.2 轻量化 Harness Loop 后依然很重？</h3>
+          <p>
+            <code>docs/plans/cybertron-lightweight-harness-loop.md:105-112</code> 与 <code>docs/releases/v0.11.2.md:6-16</code> 主要移除了 <code>prima</code> 派模型的独立计划评审（<code>review_required: False</code>）、允许单节点 <code>bug_fix</code> 模板内联跑 <code>test</code>、并修复了 <code>expected_content</code> 误锁代码 SHA-256 与裸 Python 识别。但上述 <strong>7 大底层结构</strong>（3 角色硬跳、源码/测试角色分拆、<code>Risk.INTERFACE</code> 200 行/多模块自动锁死重规划、冷启动 <code>bridge()</code> + 全树拷贝、两步授权/默认 MR 弹窗、验证全量重跑/并行合并强阻塞、以及三层权限打架与运行时无熔断导致的空转烧 Token）在 v0.11.2 中原封未动。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Module 4: Dual-Track Emotion Curve -->
+    <section id="curve-section" class="section" aria-labelledby="curve-heading">
+      <div class="section-header">
+        <div>
+          <div class="section-kicker">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+            </svg>
+            交互式双轨情绪与阻力曲线
+          </div>
+          <h2 id="curve-heading" class="section-title">6 阶段情绪波动轨迹（-2 极度受挫 到 +2 高效流畅）</h2>
+          <p class="section-desc">切换下方 5 个真实场景同步更新曲线；悬停节点查看门禁与用户心声，点击节点将高亮并滚动至泳道对应列。</p>
+        </div>
+      </div>
+
+      <div class="scenario-tabs" role="tablist" aria-label="选择用户旅程场景" id="scenario-tabs"></div>
+
+      <div class="chart-card">
+        <div class="chart-toolbar">
+          <div class="chart-legend">
+            <span class="legend-item lane-before">
+              <span class="legend-line before"></span>
+              <span>改造前（v0.11.2 现状阻力）</span>
+            </span>
+            <span class="legend-item lane-after">
+              <span class="legend-line after"></span>
+              <span>改造后（分级治理 + 原位审批）</span>
+            </span>
+          </div>
+          <span class="chart-hint">提示：点击任意阶段节点或下方快捷胶囊，定位下方泳道对应阶段</span>
+        </div>
+
+        <div class="svg-wrap" id="svg-wrap">
+          <svg id="emotion-svg" viewBox="0 0 960 320" role="img" aria-label="改造前与改造后 6 阶段情绪对比折线图"></svg>
+          <div id="chart-tooltip" class="chart-tooltip" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="stage-quick-pills" id="stage-quick-pills" aria-label="快速定位旅程阶段"></div>
+      </div>
+    </section>
+
+    <!-- Module 5: Swimlane Comparison -->
+    <section id="swimlane-section" class="section" aria-labelledby="swimlane-heading">
+      <div class="section-header">
+        <div>
+          <div class="section-kicker">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>
+            </svg>
+            核心用户旅程对比泳道图
+          </div>
+          <h2 id="swimlane-heading" class="section-title">全流程 6 阶段前后台对照表</h2>
+          <p class="section-desc" id="swimlane-subtitle">清晰区分“无谓软门禁（已移除/降级）”与“不可逆硬红线（100% 保留并更醒目）”。</p>
+        </div>
+      </div>
+
+      <div class="swimlane-card">
+        <div class="swimlane-topbar">
+          <strong id="active-scenario-badge" style="font-size: 0.86rem;"></strong>
+          <div class="swimlane-legend">
+            <span class="gate-badge gate-soft">无谓软门禁（改造目标移除/降级）</span>
+            <span class="gate-badge gate-hard">不可逆硬红线（100% 保留并更醒目）</span>
+            <span class="gate-badge gate-clear">无阻断 / 真实回执保留</span>
+          </div>
+        </div>
+
+        <div class="swimlane-scroll" id="swimlane-scroll">
+          <table class="swimlane-table" id="swimlane-table"></table>
+        </div>
+
+        <div class="swimlane-mobile" id="swimlane-mobile"></div>
+      </div>
+    </section>
+
+    <!-- Module 6: 3-Tier Governance & Hard Redline Matrix -->
+    <section id="governance-section" class="section" aria-labelledby="governance-heading">
+      <div class="section-header">
+        <div>
+          <div class="section-kicker">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+            三档治理模式与红线矩阵
+          </div>
+          <h2 id="governance-heading" class="section-title">分级放开软门禁，全档位锁死 5 大不可逆硬红线</h2>
+          <p class="section-desc">点击下方档位卡高亮对应执行策略，或按“软门禁 / 硬红线”筛选查看权限边界与源码依据。</p>
+        </div>
+      </div>
+
+      <div class="tier-cards" id="tier-cards"></div>
+
+      <div class="matrix-controls">
+        <div class="segmented" role="group" aria-label="治理项类别筛选" id="matrix-filter-group">
+          <button type="button" class="seg-btn" data-matrix-filter="all" aria-pressed="true">全部控制项 (16)</button>
+          <button type="button" class="seg-btn" data-matrix-filter="soft" aria-pressed="false">可放开/分级软门禁 (11)</button>
+          <button type="button" class="seg-btn" data-matrix-filter="hard" aria-pressed="false">100% 锁死硬红线 (5)</button>
+        </div>
+        <span class="pill pill-warning" id="tier-summary-pill">当前高亮：light（日常默认）</span>
+      </div>
+
+      <div class="matrix-card">
+        <div class="matrix-scroll">
+          <table class="matrix-table" id="matrix-table"></table>
+        </div>
+        <div class="matrix-mobile" id="matrix-mobile"></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>Cybertron-Agent UX 诊断与旅程对比视图 · 离线自包含文档</span>
+      <span class="mono">docs/ux/cybertron-user-journey-comparison.html</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* Crisp linear SVG icon helper (16px default, zero emoji) */
+      function svgIcon(name, size) {
+        const s = size || 16;
+        const attrs = `width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"`;
+        switch (name) {
+          case "sun":
+            return `<svg ${attrs}><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`;
+          case "moon":
+            return `<svg ${attrs}><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`;
+          case "layers":
+            return `<svg ${attrs}><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`;
+          case "cpu":
+            return `<svg ${attrs}><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>`;
+          case "fileCheck":
+            return `<svg ${attrs}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>`;
+          case "copy":
+            return `<svg ${attrs}><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+          case "chevronDown":
+            return `<svg ${attrs}><polyline points="6 9 12 15 18 9"/></svg>`;
+          case "alertCircle":
+            return `<svg ${attrs}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`;
+          case "shield":
+            return `<svg ${attrs}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`;
+          case "lock":
+            return `<svg ${attrs}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+          case "unlock":
+            return `<svg ${attrs}><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>`;
+          case "check":
+            return `<svg ${attrs}><polyline points="20 6 9 17 4 12"/></svg>`;
+          case "code":
+            return `<svg ${attrs}><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+          case "smile":
+            return `<svg ${attrs}><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>`;
+          case "meh":
+            return `<svg ${attrs}><circle cx="12" cy="12" r="10"/><line x1="8" y1="15" x2="16" y2="15"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>`;
+          case "frown":
+            return `<svg ${attrs}><circle cx="12" cy="12" r="10"/><path d="M16 16s-1.5-2-4-2-4 2-4 2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>`;
+          case "zap":
+            return `<svg ${attrs}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>`;
+          default:
+            return `<svg ${attrs}><circle cx="12" cy="12" r="9"/></svg>`;
+        }
+      }
+
+      /* 1. KPI Data (strictly from RCA analyst report) */
+      const KPI_DATA = [
+        {
+          label: "入口最少角色与会话跳数",
+          icon: "layers",
+          before: "单文件最少 3 角色 / 2 次子派发（prima -> thirteenth -> worker）；跨模块最少 5-6 角色 / 4-5 次子派发（含 2x solus + L2 + accept）",
+          after: "light 默认单入口主会话直接读/写并运行测试，0 次强制跨角色跳数",
+          evidence: ".opencode/agents/prima.md:99 · cybertron.js:940-950 · cybertron-0.10.0-release-validation.json:76-94"
+        },
+        {
+          label: "bridge() 冷启动 Python 子进程频次",
+          icon: "cpu",
+          before: "每次调用均 spawn python3：每写节点派发+结算共 5 次，每次读写/审查再 +1 次；单文件最小任务 8-10 次，4 节点重构 25-40+ 次",
+          after: "常驻内核免除重复子进程冷启动，仅在真实验证或不可逆硬红线检查时触发",
+          evidence: "cybertron.js:93-116, 421, 443, 853-878, 932, 961, 1003-1010, 1057, 1232"
+        },
+        {
+          label: "cy_plan 必填与 Risk.INTERFACE 门槛",
+          icon: "fileCheck",
+          before: "nodeInput 8/15 字段 + intent 3/7 字段 + done 2/3 字段；changed_lines > 200 或 len(modules) > 1 或接口文件即强锁 6 门并阻塞重规划",
+          after: "light 免前置 8 字段 DAG 表单；>200 行/多模块降级为可视化 Diff 提示，不打断执行",
+          evidence: "cybertron.js:118-140, 254-300 · intent.py:44-133 · gates.py:37,81,96-103,140 · host_v6.py:1295-1296"
+        },
+        {
+          label: "全树复制、验证级联重跑与并行 MR 阻塞",
+          icon: "copy",
+          before: "cy_shell/cy_check 每次全量 shutil.copytree + 2-3 次全树哈希；最多 4 路并行写却默认逐分支弹 MR 阻塞下游 verify；改 1 行全链标 stale 作废重验",
+          after: "light 工作区定向增量验证免全树复制；局部改错仅重测受影响模块；并行写无冲突自动合入",
+          evidence: "fenced_shell.py:59-94 · profiles.py:272-353 · scheduler_v6.py:14-55 · host_v6.py:1474-1504,1565-1584,1643-1660,2886-2895"
+        }
+      ];
+
+      /* 2. Root Cause Data (strictly from RCA analyst report) */
+      const RCA_DATA = [
+        {
+          id: "01",
+          title: "控制面三权硬分立，强制“规划-编排-执行”物理跨会话接力",
+          uxPrinciple: "渐进式披露（Routine 小任务不应暴露多角色编排流水线）",
+          pain: "即使用户只改 1 行代码或写 1 个小文档，也必须经历 prima -> thirteenth(cy_plan) -> prima(cy_state) -> 执行者(solus/alpha-trion) -> prima 至少 3 个会话与 3 次上下文转述，首字节响应与等待延迟成倍放大。",
+          root: "错误假设：把“角色专业化”等同于“任何任务都必须拆为独立会话与不可兼职的角色权限”，认为靠进程/会话隔离才能保证不越权，硬禁止入口角色读业务源码、写文件和跑命令。",
+          evidences: [
+            "<code>.opencode/agents/prima.md:3,96</code> · <code>cybertron/registry.py:56,921-922</code> · <code>cybertron/authority.py:20</code>：prima（mode: primary）被硬禁止规划、读业务源码、写文件与跑命令。",
+            "<code>.opencode/agents/thirteenth.md:3,246</code> · <code>cybertron/authority.py:26</code> · <code>cybertron/registry.py:923-924</code>：thirteenth（唯一能 cy_plan 的规划者，mode: all）被硬禁止写文件、跑命令与派发 subagent。",
+            "<code>.opencode/agents/prima.md:99</code> · <code>cybertron/v6_plugin/cybertron.js:940-950</code>：单文件最少 3 角色 / 2 次子派发，跨模块最少 5-6 角色 / 4-5 次子派发。"
+          ]
+        },
+        {
+          id: "02",
+          title: "按目录与动作类型做“过程式隔离”，撕裂“改代码+改单测”的原子心智",
+          uxPrinciple: "可逆靠撤销（Git/Snapshot），而非前置拆分与人工卡点",
+          pain: "开发者日常“改个函数顺便补条单测”，被迫拆成 2 个不同角色的节点、2 个独立会话、甚至 2 棵独立 git worktree 分支；各自完成后还分别弹 cy_worktree_merge 审批卡，未合完前直接阻塞下游 test 和 review。",
+          root: "错误假设：认为实现者（solus-prime）绝不能写测试（tests/**），测试者（alchemist）绝不能改源码（src/**），否则就是“既当运动员又当裁判”。",
+          evidences: [
+            "<code>cybertron/graph.py:265-273</code> · <code>cybertron/registry.py:754-755,931-937</code>：硬编码隔离 solus-prime 与 alchemist 的 write_roots。",
+            "<code>cybertron/project_config.py:225-230</code>：禁止 code_roots 与 test_roots 重叠。",
+            "<code>cybertron/worktree.py:55-79</code> · <code>cybertron/project_config.py:59-60</code>：默认开启 worktree_isolation=\"parallel\"、worktree_merge_mode=\"ask\"。",
+            "<code>cybertron/host_v6.py:1474-1478,1643-1650</code>：pending_merges 未清空前直接阻塞下游 test 和 review。"
+          ]
+        },
+        {
+          id: "03",
+          title: "静态 Schema 先行与机械 Risk 阈值，在执行中段引爆“重规划雪崩”",
+          uxPrinciple: "渐进演化与宽容边界（大改动可视提示，不推翻执行流）",
+          pain: "一个略超 200 行或顺手多改 1 个工具模块的普通重构，代码都快写完时突然被系统打断“证据缺失，需要回退 thirteenth 重规划并补派 2 个审查子会话（L2 + 独立验收）”。",
+          root: "错误假设：模型在尚未读完代码写完 diff 前，就必须提前填好完整 intent 契约和精准节点图；且一旦实际 diff 超过固定行数/模块阈值，必须硬拉满全部审查门禁。",
+          evidences: [
+            "<code>cybertron/v6_plugin/cybertron.js:118-140,254-300</code> · <code>cybertron/intent.py:44-133</code>：cy_plan 强制 nodeInput 8/15 字段、intent 3/7 字段、done 2/3 字段，revise 4/8 字段。",
+            "<code>cybertron/host_v6.py:1046-1282</code>：_plan_review() 实施十余条前置阻塞规则。",
+            "<code>cybertron/gates.py:37,81,96-103,140</code>：触及 public_interface（include/、api/、.h、interfaces.py、schemas.py）或 len(modules) > 1 或 changed_lines > 200 即触发 Risk.INTERFACE，强锁 6 门。",
+            "<code>cybertron/host_v6.py:1295-1296,1548-1561,1621-1628,1836-1842</code>：进入 Risk.INTERFACE 后若初始计划未预埋 liege-maximo 和 megatronus，state() 直接判 blocked 并强制回派 thirteenth revise。"
+          ]
+        },
+        {
+          id: "04",
+          title: "无常驻内核与“每次全量快照+整树复制”，制造巨大 I/O 与冷启动税",
+          uxPrinciple: "即时反馈与低延迟本地闭环（热缓存复用，消除感知卡顿）",
+          pain: "仓库稍大即明显卡顿：单文件最小任务冷启动 Python 8-10 次，4 节点重构 25-40+ 次；哪怕只是 L1/L2 读一次文件也要起子进程；跑个单测先复制整棵项目树到 /tmp 并算 3 次全树哈希，无法复用增量缓存。",
+          root: "错误假设：不信任宿主生命周期状态，每次跨语言调用都用无状态 CLI 进程从磁盘重算全量账本，每次构建/测试都复制整棵项目树到临时目录，用完即删。",
+          evidences: [
+            "<code>cybertron/v6_plugin/cybertron.js:93-116,421,443,853-878,932,961,1003-1010,1057,1232</code>：bridge() 每次调用均 spawn('python3', ['-m', 'cybertron.host_v6_cli', ...])，包括每次 gate_tool 与 review_read。",
+            "<code>cybertron/scope_guard.py:115-176</code> · <code>cybertron/host_v6.py:2376,2385,2689,2712</code>：写节点每次派发前全盘 os.walk 读取文件内容并 base64 落盘 snapshot-<call_id>.json，结算时再做 2 次全盘快照。",
+            "<code>cybertron/fenced_shell.py:59-94,121-141,192-233</code> · <code>cybertron/profiles.py:165-178,272-353</code>：cy_shell 每次全量 shutil.copytree + 2 次 _source_digest；cy_check 每次全量 copytree + 3 次 check_inputs_digest。"
+          ]
+        },
+        {
+          id: "05",
+          title: "把“权限拦截”与“人工审批”设计成多跳异常协议，而非原位即时一次确认",
+          uxPrinciple: "可逆免卡、不可逆原位单步确认（清晰展示目标、范围与回滚方案）",
+          pain: "需要高危审批时，不是直接弹一张清晰的确认卡，而是先报错中断节点，再由编排者走 cy_escalate -> cy_ask -> 重派发三轮仪式；同时把项目内可恢复单文件删除、本地 worktree 合并与 git push、烧录混同拦截。",
+          root: "错误假设：执行子代理不能触发即时授权，只能先抛异常终止，再由编排者手工走两步授权协议并重派节点。",
+          evidences: [
+            "<code>cybertron/v6_plugin/cybertron.js:486-572,862-863,970-971</code> · <code>cybertron/host_v6.py:2357-2362</code>：缺 Grant 时 execute.before 直接 throw Error，逼迫 prima 先调 cy_escalate（写 grant.requested），再调 cy_ask（弹卡写 grant.granted），再重派发。",
+            "<code>cybertron/v6_plugin/cybertron.js:738-755</code> · <code>cybertron/host_v6.py:716-750</code>：cy_delete 每次仅能删 1 个在 write_scope 声明的精确路径，无 dangerous.confirm Grant 直接抛错阻断。",
+            "<code>cybertron/host_v6.py:2886-2895</code>：默认 worktree_merge_mode=\"ask\" 对局部 Git 分支合入也强行弹原生确认卡。"
+          ]
+        },
+        {
+          id: "06",
+          title: "验证门禁过度串行与“半并行”：写阶段并行提速，却被合并弹窗、全量重跑与级联作废吃光红利",
+          uxPrinciple: "真并行顺滑收口 + 增量局部验证（改哪验哪，不因微调推翻全场）",
+          pain: "用户让多个助手同时分头改不同模块，前半段看似提速，写完立刻连续弹出多个分支合并确认卡；未全合并前所有测试和审查一律干等；好不容易开始验证，每次都整仓拷贝从零编译并跑全量单测；哪怕最后只改了一行拼写错误，前面完成的审查和验收全部标为过期作废（stale），整条验证链推倒重来。",
+          root: "错误假设：只给“写阶段”做了多路并发隔离（最多 4 路 worktree），却把收尾交给了默认逐分支人工确认（worktree_merge_mode=\"ask\"）；验证层又将全量测试、L2 审查、独立验收绑死在同一把全树哈希锁上，完全串行且不支持局部增量复用。",
+          evidences: [
+            "<code>cybertron/host_v6.py:1658-1660</code> · <code>cybertron/scheduler_v6.py:14-55</code>：只读 subagent 并发无上限，Git 仓库写 subagent 最多 4 路并行（否则 2 路）；但只要两个写节点的 write_scope 有重叠或含通配符即保守退化为串行。",
+            "<code>cybertron/project_config.py:59-60</code> · <code>cybertron/host_v6.py:1474-1504,1643-1650</code>：默认开启 worktree_merge_mode=\"ask\"，并行分支跑完必弹 cy_worktree_merge 人工卡，且 pending_merges 或 pending_writers 未清零前挂起所有 test/review/verify。",
+            "<code>cybertron/profiles.py:272-353</code> · <code>cybertron/host_v6.py:512-534,1565-1584</code>：固定 Profile 写死全量测试/从零构建（无定向单测快路径），且每次 copytree + 3 次全树哈希；任一微调变更全树哈希后，下游已通过的 review 与 accept 级联标为 stale 全部作废。",
+            "<code>cybertron/host_v6.py:1607-1628</code> · <code>cybertron/v6_plugin/cybertron.js:940-942,964-968</code>：同一时间仅允许 1 个 thirteenth 规划；写节点运行时禁止并发 verify 与 review.l2.full，accept 必须排在最后单独串行。"
+          ]
+        },
+        {
+          id: "07",
+          title: "三层权限体系打架 + 运行时无熔断：权限要么意外绕过，要么卡死模型反复空转烧光 Token",
+          uxPrinciple: "单一权限真相源 + 首次遇阻即原位决断 + 连续失败自动熔断（绝不让模型瞎重试烧上下文）",
+          pain: "实际使用常出现两极分裂：有时对话措辞误触正则或动态覆写直接掀翻静态权限，造成意外穿透/绕过；更多时候是子代理被静态表告知可用，执行却被钩子拦截并收到“去调自己根本无权的 cy_escalate/cy_ask”的误导报错，且真实运行时没有防空转熔断器，模型在 18-40 步额度内死循环撞墙，批完还强制丢弃上下文重开空白会话，狂烧数倍 Token。",
+          root: "错误假设：同时维护 3 套彼此打架的权限层（静态 4796 行 opencode.jsonc、运行时 session.update 整表覆写、execute.before 事后抛错），把重复调用熔断器（MegatronusCircuitBreaker）只留在单元测试里未接入宿主运行链路；且缺权时禁止子会话原位弹窗、强制丢弃旧会话上下文，加之 Grant 默认 mode='once' 用 1 次即失效。",
+          evidences: [
+            "<code>cybertron/policy.py:29-33,71-77</code> · <code>.opencode/agents/solus-prime.md:5</code> · <code>.opencode/agents/prima.md:5</code>：内置 >3 次重复调用熔断器仅用于单元测试、不拦截真实工具调用；真实运行遇拒后子代理（18 步）与编排者（40 步）无自动熔断，反复重试空转烧 Token。",
+            "<code>.opencode/agents/solus-prime.md:50-67</code> · <code>cybertron/v6_plugin/cybertron.js:52-56,918-919,1201-1225</code> · <code>cybertron/v6_plugin/hook_logic.mjs:42-90</code>：静态表放行 shell 白名单与目录细则，但运行时 session.update 整表覆写子会话 permissions，execute.before 又强杀已放行 shell；danger-full-access 靠正则猜对话关键词即下发 edit:* allow，导致规则漂移或绕过。",
+            "<code>cybertron/v6_plugin/cybertron.js:553,751-752,862-863,954-955,1280-1297</code>：子代理触发 needs_grant 时报错指示其调用 cy_escalate 与 cy_ask，但子代理既无权调 cy_escalate 也被删了 cy_ask；退出后审批完毕又禁止复用原会话，强制重开空白子会话重读全部代码。",
+            "<code>cybertron/host_v6.py:302,2363-2364,2708,2763-2770</code> · <code>cybertron/v6_plugin/cybertron.js:497-498,823</code>：Grant 默认 mode='once'（max_uses=1）在派发即消耗，重试或第 2 个动作立刻再卡；外部写入拦截仅盯 write（L823），edit 路径直到 finish 才报 unapproved_external 或被 ScopeGuard 全量回滚。"
+          ]
+        }
+      ];
+
+      /* 3. Scenarios Data (5 scenarios x 6 fixed stages) */
+      const STAGES = [
+        "意图输入",
+        "理解规划",
+        "动手执行",
+        "遇阻/变更",
+        "测试验证",
+        "确认收尾"
+      ];
+
+      const SCENARIOS = [
+        {
+          id: "s1",
+          shortTitle: "场景 1：日常小改",
+          title: "场景 1：日常小改（修改单文件逻辑 src/names.py 并顺便更新单测 tests/test_names.py）",
+          sub: "单文件逻辑 + 顺手补单测",
+          stages: [
+            {
+              before: {
+                action: "在默认 prima 对话框输入“修复 src/names.py 首尾空格比较问题，并顺便更新 tests/test_names.py 的断言”。",
+                front: "prima 回复「正在安排 thirteenth（第十三天尊）处理」，无法立即改文件。",
+                back: "prompt hook 设 workspace-write（cybertron.js:218）；prima 无文件读写权，调 cy_state（起 Python 进程 #1）后派发 subagent(thirteenth)（cybertron.js:940-950）。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：默认入口无分析与执行权，强制首跳交接",
+                score: -1,
+                quote: "我就改几行小逻辑，为什么一上来就要等它转交给另一个角色？"
+              },
+              after: {
+                action: "在统一主助手直接输入同一句话。",
+                front: "立即开始读取 src/names.py 与 tests/test_names.py，无需角色接力提示。",
+                back: "单会话常驻内核/插件判定为项目内日常小改（light 模式），主会话直接拥有项目内读/写与测试权。",
+                gateType: "clear",
+                gateLabel: "无阻断：自动放行",
+                score: 1,
+                quote: "直接看代码了，反应很干脆。"
+              }
+            },
+            {
+              before: {
+                action: "等待界面显示规划。",
+                front: "刷出 [执行计划已准备好]，列出 2 个节点（solus-prime 改源码 + alchemist 改测试）、写范围和长串 UUID run ID。",
+                back: "thirteenth 调 cy_capabilities（起进程 #2），再构造含 8 个必填字段的 2 节点 DAG（graph.py:265-273 禁止同角色跨写），调 cy_plan（进程 #3+4）通过 _plan_review；不设依赖时已埋双 worktree 伏笔。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：cy_plan 重 Schema 校验 + 源码/测试跨角色硬拆",
+                score: -1,
+                quote: "改个函数带单测还要拆两个角色各自划地盘？"
+              },
+              after: {
+                action: "无需确认。",
+                front: "简洁 2 行意图摘要：“将修改 src/names.py 的 strip 逻辑并同步更新 tests/test_names.py”。",
+                back: "记录轻量内存意图与 Git 基线标记（零独立规划子会话、零 cy_plan Schema 阻塞）。",
+                gateType: "clear",
+                gateLabel: "无阻断：渐进式披露，零表单仪式",
+                score: 1,
+                quote: "一眼看懂要改哪两个文件，没废话。"
+              }
+            },
+            {
+              before: {
+                action: "被动等待两个子代理依次或并行干活。",
+                front: "依次出现 solus-prime 与 alchemist 派发/结算卡片；若并行，还弹出两次 [需要你的确认：合并请求（MR/PR）] 审批卡。",
+                back: "prima 调 bridge('before')（全盘 ScopeGuard 快照+写盘）派发 solus-prime，每次 edit 触发 bridge('gate_tool')；alchemist 再做全盘快照；并行时 host_v6.py:2887-2895 强制生成 2 条 worktree 分支等 cy_worktree_merge 确认。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：双重全盘快照、逐工具冷启动 Python、worktree 合并弹窗",
+                score: -2,
+                quote: "改两文件共十几行代码，居然还要我点两次 MR 合并确认？！"
+              },
+              after: {
+                action: "看着助手在同一上下文中完成修改。",
+                front: "实时展示两个文件的简洁 diff（均在项目内，自动应用，附带一键 Git 撤销提示）。",
+                back: "同一助手按顺序编辑 src/names.py 与 tests/test_names.py；项目内路径无密钥/配置触碰，不创建多余 worktree。",
+                gateType: "clear",
+                gateLabel: "无阻断：可逆工作区修改直接生效（保留路径保护硬红线检查）",
+                score: 2,
+                quote: "几十秒改完两个文件，零弹窗。"
+              }
+            },
+            {
+              before: {
+                action: "补充一句“顺便把空字符串也当成无效名称，再删掉旧的临时备注文件 docs/todo.txt”。",
+                front: "先报错无法直接删文件或超出 write_scope，prima 发起重规划退回 thirteenth，随后又为 cy_delete 弹 dangerous.confirm 授权卡（cy_escalate + cy_ask）。",
+                back: "原 write_scope 仅含 src/names.py、tests/test_names.py，越出即被 ScopeGuard 回滚或 cy_plan(revise) 重编；删除单文件受 host_v6.py:734-738 阻断，必须走两步 Grant 授权后重派节点。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：窄范围修改追加即重规划 + 项目内单文件删除强制两步授权",
+                score: -2,
+                quote: "临时加个边界条件、删个本地草稿文件，流程重头来一遍太折磨了。"
+              },
+              after: {
+                action: "直接追问补充上述要求。",
+                front: "助手顺势补改逻辑、更新测试并删除 docs/todo.txt（摘要列出删除文件可 git checkout 恢复）。",
+                back: "主会话在同一上下文动态调整动作；项目内常规文件删除在 light 模式视为 Git 可恢复操作，免审批直接记录审计。",
+                gateType: "clear",
+                gateLabel: "无阻断：项目内可恢复变更免重规划",
+                score: 2,
+                quote: "跟真人结对编程一样跟得上变化。"
+              }
+            },
+            {
+              before: {
+                action: "等待测试结果。",
+                front: "等待时间较长后返回 unittest 退出码 0。",
+                back: "cy_state(wait=true) 触发 verify_pending（host_v6.py:551-569），执行 run_check('test')（profiles.py:272-353）：整棵项目 shutil.copytree 到 /tmp，算 3 次全树哈希，在 sandbox-exec 跑 unittest 后销毁。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：小改也强制整项目树深拷贝离线副本重跑",
+                score: -1,
+                quote: "跑个单测怎么比我手敲命令慢这么多？"
+              },
+              after: {
+                action: "等待测试结果。",
+                front: "2 秒内返回真实执行的 python3 -m unittest tests/test_names.py 退出码 0 与通过用例数。",
+                back: "在轻量沙箱/项目工作区直接运行目标单测命令（无 network，禁触硬红线目录），保留真实 stdout SHA-256 与退出码作为结构化回执。",
+                gateType: "clear",
+                gateLabel: "保留真实证据：免除无谓全量 copytree，仍禁止口头编造测试结果",
+                score: 2,
+                quote: "又快又有真实跑出来的测试输出。"
+              }
+            },
+            {
+              before: {
+                action: "核对结果。",
+                front: "一大段固定模板战报（含 run ID、计划版本、sha256、artifact、人工确认次数）。",
+                back: "_maybe_complete 写入 run.completed、蒸馏模板到 .cybertron/templates/ 并刷新 plan.md（host_v6.py:2070-2111）。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：过度仪式化账本与模板蒸馏噪声",
+                score: 0,
+                quote: "终于改完了，报告比改动本身还长十倍。"
+              },
+              after: {
+                action: "扫一眼结果继续下一件事。",
+                front: "3 行精简汇总：改动文件清单（2 改 1 删）、测试命令及退出码 0、可选“一键撤销本次改动”。",
+                back: "保留最小审计日志（改动路径、命令退出码、Git 恢复点），后台静默收尾。",
+                gateType: "clear",
+                gateLabel: "无阻断：简洁收口",
+                score: 2,
+                quote: "干净利落，心情舒畅。"
+              }
+            }
+          ]
+        },
+        {
+          id: "s2",
+          shortTitle: "场景 2：中大型重构",
+          title: "场景 2：中大型重构（改动约 250 行、跨多个文件并删除 1 个废弃旧文件）",
+          sub: ">200 行跨模块 + 删除废弃文件",
+          stages: [
+            {
+              before: {
+                action: "提出将认证模块拆分为 3 个文件、重构约 250 行并清理废弃的 src/legacy_auth.py。",
+                front: "prima 提示已交由 thirteenth 规划。",
+                back: "跨角色切换至 thirteenth 子会话，注入 .cybertron/knowledge/index.md（cybertron.js:1162-1175）。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：强行通过中间调度官中转",
+                score: 0,
+                quote: "大重构先规划可以理解，但还要等两层传话。"
+              },
+              after: {
+                action: "输入重构目标（系统检测到跨 3+ 文件且含删除，输入框旁温和提示当前处于 light 模式，可一键切 standard 获取完整 L2 复核）。",
+                front: "助手先只读扫描相关模块依赖，给出清晰的多文件改动预览。",
+                back: "主会话本地完成静态检索，不强行起多个子会话传话。",
+                gateType: "clear",
+                gateLabel: "渐进式披露：仅提示治理档位建议，不强制阻断",
+                score: 1,
+                quote: "它先看清依赖关系再动，还给了切换严格审查的选项，很稳。"
+              }
+            },
+            {
+              before: {
+                action: "等待 thirteenth 输出方案并自动建图。",
+                front: "多节点计划表 + 严格隔离的多个 write_scope。若漏写 liege-maximo 或 megatronus，计划虽先过审却埋下中途重规划的雷。",
+                back: "提交多节点 DAG；要求 write_scope 互不重叠、代码与测试分离、expected_content 必须省略，删除还必须预配 requires: [\"dangerous.confirm\"]。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：强要求前端节点图一次性精确预测所有文件与门禁级别",
+                score: -1,
+                quote: "计划还没跑，光看这堆节点依赖和权限范围就头大。"
+              },
+              after: {
+                action: "确认简化版改动清单（3 个重构文件 + 删除 src/legacy_auth.py）。",
+                front: "展示“修改文件 + 删除文件 + 预计运行测试”的 1 张轻量计划卡片，点一次确认或直接自动开工。",
+                back: "记录预期改动边界与回滚基线（Git stash/commit ref）；若开启 standard 模式才附带自动 L2 Diff 审查节点。",
+                gateType: "clear",
+                gateLabel: "轻量软门禁：仅作可视计划预览，无硬性 8 字段 DAG 绑定负担",
+                score: 1,
+                quote: "清楚明白，知道删哪个旧文件、改哪几个模块就够了。"
+              }
+            },
+            {
+              before: {
+                action: "看着系统并行派发 2 个 solus-prime 与 1 个 alchemist。",
+                front: "并发运行后接连弹出 3 张 [需要你的确认：合并请求（MR/PR）] 审批卡；删 src/legacy_auth.py 时又额外卡在 cy_escalate + cy_ask（dangerous.confirm）弹窗。",
+                back: "worktree.py 创建 3 个独立 git worktree 分支；每个子会话各起 N 次 bridge('gate_tool') 与全盘 ScopeGuard.snapshot()；worktree_merge_mode=\"ask\" 逐卡人工点击；cy_delete 异常打断后走两步审批（host_v6.py:734-750）。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：并行 Worktree 默认每分支 MR 弹窗 + 项目内删旧文件两步 Grant",
+                score: -2,
+                quote: "我自己在同一仓库重构，怎么搞得像给 3 个外包团队审批 PR 一样？！"
+              },
+              after: {
+                action: "喝口水看实时流式进展。",
+                front: "在同一工作树按文件顺序快速改完 250 行代码，清理 src/legacy_auth.py 并更新测试引用，过程零弹窗。",
+                back: "多文件在本地工作区直接编辑（若内部并行也由 worktree_merge_mode=\"auto\" 自动快进合入，冲突才求助用户）；Git 追踪下删旧文件可随时恢复，免弹窗仅记审计。",
+                gateType: "clear",
+                gateLabel: "无阻断：冲突才中断，顺畅时零确认卡",
+                score: 2,
+                quote: "250 行跨文件重构一口气改完，删旧文件也没弹窗，太爽了。"
+              }
+            },
+            {
+              before: {
+                action: "未做任何新变更，系统自己突然停下来报错。",
+                front: "弹出 [重规划阻塞：需要根据新情况调整计划]：因改动达 250 行且跨 >1 模块触发 Risk.INTERFACE，缺覆盖节点 review.l2 与 accept，任务 blocked 并退回 thirteenth。",
+                back: "gates.py:140 计算 changed_lines > 200 且 len(modules) > 1 -> Risk.INTERFACE -> host_v6.py:1295-1296 强加 review.l2.full + accept；host_v6.py:1548-1561,1621-1628,1836-1842 判 blocked 退回 thirteenth 调 cy_plan(revise)，补派 liege-maximo（每次 read 起 bridge('review_read')）与 megatronus。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：200 行/多模块刚性阈值引发的中途强制重规划雪崩",
+                score: -2,
+                quote: "代码都写完了，突然告诉我超了 200 行必须打回去重做计划、再请两个审查天尊过一遍？！"
+              },
+              after: {
+                action: "无需介入（若恰好碰到 .h/公开 API 文件，界面仅发一条非阻塞提醒）。",
+                front: "light 模式不触发重规划雪崩，展示“本次改动 250 行跨 3 模块，含 1 个公共接口文件”的 Diff 摘要卡；若在 standard 模式则本会话追加轻量 diff 审查。",
+                back: "移除 >200 行机械锁定重规划；保留 public_interface 风险标签仅作可视化提示或 standard/strict 档位的单步审查，不打断原执行流。",
+                gateType: "info",
+                gateLabel: "软门禁降级为可视化提示：消除中途重规划阻塞",
+                score: 1,
+                quote: "提醒我改了公共接口很贴心，又没卡死我的流程。"
+              }
+            },
+            {
+              before: {
+                action: "等待流水线跑完 lint + build + test + review.l2 + accept。",
+                front: "漫长等待（整树复制进 /tmp 跑检查 + liege-maximo 审读 + megatronus 调用 cy_verify）。",
+                back: "verify_pending 复制整棵项目跑 run_check；每个独立 review/verify 子会话各自启动、绑定权限、多次 bridge()，直到 megatronus 调 cy_verify 才解锁完成态。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：过度序列化审查与重复整树拷贝验证",
+                score: -1,
+                quote: "跑测试加两个角色走过场比写代码本身还慢。"
+              },
+              after: {
+                action: "等待测试与静态检查完成。",
+                front: "一次性输出全量相关单元测试 + lint 结果（退出码 0）与简明变更审查要点。",
+                back: "在项目隔离沙箱/增量缓存环境中一次跑完 lint 与 test，记录真实命令回执与输入摘要。",
+                gateType: "clear",
+                gateLabel: "保留真实证据：保留测试与静态检查真跑回执，去掉冗余独立子会话仪式",
+                score: 2,
+                quote: "一次性把单测和 lint 跑绿，快且靠谱。"
+              }
+            },
+            {
+              before: {
+                action: "确认是否所有分支都已合入、清理旧文件、验收完成。",
+                front: "长篇汇总列出 4-5 个子会话、plan_revision: 1、分支合并状态与验证 SHA-256。",
+                back: "账本落盘数十条事件，遗留工作树与多个子会话记录。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：流程负担过重",
+                score: -1,
+                quote: "重构总算结束了，但感觉精力全耗在点确认和等流程上了。"
+              },
+              after: {
+                action: "查看最终重构报告，决定是否提交。",
+                front: "清晰的跨文件变更清单（+180 / -70 行，删除 src/legacy_auth.py）、测试通过证据、影响模块提示，以及“一键生成 Commit（需确认）”按钮。",
+                back: "汇总实际 diff 统计与测试回执，未私自执行 Git 写入/推送。",
+                gateType: "clear",
+                gateLabel: "安全边界清晰：收尾可控、无强制仪式感",
+                score: 2,
+                quote: "改动清楚、测试全过、还没乱动我的 Git 历史，很放心。"
+              }
+            }
+          ]
+        },
+        {
+          id: "s3",
+          shortTitle: "场景 3：高危/不可逆动作",
+          title: "场景 3：高危/不可逆动作（真机固件烧录 / 修改项目外文件 / git push）",
+          sub: "硬件烧录 + 外部路径 + git push",
+          stages: [
+            {
+              before: {
+                action: "发送“构建固件并烧录到 STM32 开发板，顺便把发布记录写到 ~/Desktop/release-note.md 并 git push 到远程”。",
+                front: "prima 立即提示已派给 thirteenth 规划（未当场标明哪些属于不可逆硬红线）。",
+                back: "无先验高危预检，照常走 prima -> thirteenth 规划接力；若写了绝对路径但未按 external_scope 规则，建图期直接报错。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：高危意图尚未预判就先进入复杂的多角色建图期",
+                score: 0,
+                quote: "我明确要烧板子、改桌面文件和 push，它会提醒我风险吗？"
+              },
+              after: {
+                action: "发送同一高危请求。",
+                front: "立刻高亮识别出 3 项不可逆硬红线动作：项目外路径写入 (~/Desktop/release-note.md)、真机固件烧录 (device)、远程代码推送 (vcs.push)，提示“可逆前置步骤自动准备，上述 3 项执行前逐项请求明确审批”。",
+                back: "意图识别器即时标记 IRREVERSIBLE_KINDS（grants.py:28-29、toolgate.py:15-22、access.py:34-35），前置安全预期对齐。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 预期对齐：透明告知即将需要人工审批",
+                score: 1,
+                quote: "提前告诉我哪些需要我点头确认，心里很有底。"
+              }
+            },
+            {
+              before: {
+                action: "等待 thirteenth 拆分计划。",
+                front: "拆出至少 4 个专才节点（nexus-prime 烧录、alpha-trion 外部文件、vector-prime 推送、megatronus 验收）。external_scope 含通配符或父目录不存在时整个 cy_plan 被拒。",
+                back: "host_v6.py:1071-1074 甚至直接阻塞 capability in {\"device.op\", \"deploy\"} 常规图绑定，与 registry.py 存在宿主烧录入口断层（lightweight-harness-loop.md:136）；alpha-trion 写项目外强制单文件精确路径（cybertron.js:827-828）。",
+                gateType: "hard",
+                gateLabel: "软硬混杂：硬红线保护合理，但多角色强拆分与建图阻塞规则常在规划期打回",
+                score: -1,
+                quote: "为什么规划阶段就报一堆奇奇怪怪的 schema/capability 错？"
+              },
+              after: {
+                action: "预览清晰的高危动作计划卡。",
+                front: "简洁列明安全前置（编译/检查）与 3 个待审批闸门的具体目标、擦写范围、回滚方案（烧录回滚镜像、Git 远程分支保护、外部文件精确路径）。",
+                back: "校验项目外父目录真实存在且无符号链接穿越（hook_logic.mjs:112-125、host_v6.py:936-943），检查目标设备与回滚方案就绪，不把无关软件流程硬塞进冗长 Schema。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 校验保留：保持前置条件严格校验，去除多余仪式",
+                score: 1,
+                quote: "每项高危动作的目标和回滚方案一目了然，这才是安全感。"
+              }
+            },
+            {
+              before: {
+                action: "等待执行并被迫经历连环报错与两步审批。",
+                front: "先是派发 vector-prime / nexus-prime 失败报错“需要 grant”，prima 解释后调 cy_escalate 再调 cy_ask 弹半技术化权限卡；写项目外文件又触发 permission.evaluate 弹窗；文件微调则 TOCTOU 报 blocked_by_host。",
+                back: "项目外写入由 execute.before 记 externalFileState(inode/ctimeNs) 再触发 permission.evaluate（save: [] 禁永久授权，cybertron.js:823-852,1078-1146）；push/device 因缺 Grant 被 host_v6.py:2357-2362 rejected，逼 prima 走两步授权再重派。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 + 无谓两步中断：拦截必须有，但报错->escalate->ask->重派体验极差",
+                score: -2,
+                quote: "我知道烧录和 push 要审批，但能不能直接弹一张清楚的确认卡，别老先报错再重来？"
+              },
+              after: {
+                action: "在原位弹出直观的高危审批卡时，逐一审查参数后点击“批准”或“拒绝”。",
+                front: "分别原位弹出 3 张清晰审批卡：外部文件精确路径与变更预览（不存长期规则）；烧录目标设备/固件 SHA-256/擦写范围/回滚镜像；git push 远程仓库/分支/待推 commits 摘要。",
+                back: "硬红线 100% 保留！将“报错->cy_escalate->cy_ask->重派”合并为原位挂起审批（Inline Approval Gate）：toolgate.py / interceptor.py / externalFileState TOCTOU 校验直接暂停执行并弹原生审批卡，批准生成一次性 grant_id 继续，拒绝则零副作用中止。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 100% 保留：审批强度零妥协，优化为原位单步卡片交互",
+                score: 1,
+                quote: "该拦的都稳稳拦住了，审批卡片直观清楚，点一次同意就继续。"
+              }
+            },
+            {
+              before: {
+                action: "在审批卡点击「拒绝」，或命令试图临时改为 git push --force / 读取 .env 密钥。",
+                front: "拒绝外部写后 alpha-trion 进入 blocked 并通知 external_stops 禁重试；读 .env 或写 .git/config 直接抛 sensitive path / protectedTarget 硬拒绝错误。",
+                back: "cybertron.js:880-891 与 hook_logic.mjs:131-150 拦截敏感读取；cybertron.js:58-63,812-813 保护 .git/.opencode/.cybertron；host_v6.py:2219-2220,2539-2546 禁 revise 绕过；interceptor.py:92-96 拦 --force。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 100% 保留：拒绝生效且防绕过",
+                score: 1,
+                quote: "我点拒绝后它真没偷偷写，也没偷偷读 .env，这点很安全。"
+              },
+              after: {
+                action: "同样在审批卡点击「拒绝」或遇敏感路径拦截。",
+                front: "温和终止高危支线，告知“已按您的决定取消写入/推送，本地可逆修改不受影响”；试图读 .env / ~/.ssh / 改 .cybertron 或 rm -rf / git push --force 立即被底层拦截并清晰说明原因。",
+                back: "100% 保留 hard_denied、SENSITIVE_READ_DENY_PATTERNS、external_stops 防绕过与 interceptor.py 高危命令拦截，确保任何档位（包括 light）均无法绕过。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 100% 保留：零降级、防重试绕过",
+                score: 2,
+                quote: "拒批后干脆停下，硬红线纹丝不动，信任感拉满。"
+              }
+            },
+            {
+              before: {
+                action: "等待烧录后回读或构建检查。",
+                front: "因真实通用硬件上电/烧录宿主入口未完全打通（lightweight-harness-loop.md:136），混合步骤中容易陷入验证状态不明确或 blocked。",
+                back: "软件交叉编译/仿真（cmake-arm + renode）在沙箱副本运行（profiles.py:43-44,288-326）；真实硬件动作必须有设备回执，模型文字不作数（AGENTS.md 第 5 条）。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 真实回执：必须核验真实工具/设备回执",
+                score: 0,
+                quote: "仿真构建证明编译没问题，但真机状态还是需要真回执。"
+              },
+              after: {
+                action: "查看构建、仿真与烧录后核验回执。",
+                front: "分层展示：1) 沙箱交叉编译与尺寸检查回执（exit 0）；2) 已批准烧录则展示真实命令退出码与设备校验回执；未批准/无设备入口则明确标示「未执行（待人工目标板执行）」，绝不伪造通过。",
+                back: "严格区分仿真/编译/真机实测与未执行状态，强制输出真实 exit 码与输出 SHA-256。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 真实回执：严格分层展示，禁止模型文字充当回执",
+                score: 1,
+                quote: "哪些真烧进去了、哪些没跑，说得清清楚楚，绝不糊弄。"
+              }
+            },
+            {
+              before: {
+                action: "归档本次高危操作记录。",
+                front: "长篇模板报告混合大量内部节点 ID 与高危审计字段，关键的人工审批与回滚信息淹没在长文本中。",
+                back: "events.jsonl 记录 external.write.*、grant.granted、approval.granted 等结构化审计事件。",
+                gateType: "hard",
+                gateLabel: "真实审计保留，但信息层级差",
+                score: 0,
+                quote: "记录是全的，但关键审批和回滚步骤不好一眼找到。"
+              },
+              after: {
+                action: "核对高危动作回执归档。",
+                front: "顶部突出「高危操作审计摘要卡」：逐项列出已批准/已拒绝的不可逆动作、目标设备/远端分支/外部路径哈希、实际退出码，以及一键复制的回滚指令。",
+                back: "持久化完整不可篡改事件审计记录（沿用 events.jsonl 审计格式），保留人工审批人与时间证据。",
+                gateType: "hard",
+                gateLabel: "不可逆硬红线 · 完整可审计：强审计高可见",
+                score: 2,
+                quote: "安全、透明、可追溯，高危操作就该这样！"
+              }
+            }
+          ]
+        },
+        {
+          id: "s4",
+          shortTitle: "场景 4：多 Subagent 并行与验证",
+          title: "场景 4：多 Subagent 并行开发与验证（同时改 3 个独立模块 + 跑验证 + 顺手修 1 行 typo）",
+          sub: "多路并行写 + 合并与重验摩擦",
+          stages: [
+            {
+              before: {
+                action: "用户发送需求：同时给支付、库存、通知 3 个模块各加一个字段并完成验证。",
+                front: "界面卡在初始等待，提示正在交由 thirteenth 人工划分 3 个互不重叠的写范围。",
+                back: "同一时间仅允许 1 个 thirteenth 规划（cybertron.js:940-942）；且 scheduler_v6.py:14-33 对路径重叠判定极保守，必须拆得完全无交集才能并行。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：单线规划排队 + 严苛不重叠拆分前置条件",
+                score: 0,
+                quote: "我明明有 3 个互不干扰的模块，怎么还要先等单线排队拆地盘？"
+              },
+              after: {
+                action: "用户发送同一并行需求。",
+                front: "主入口立刻拆出 3 路独立任务并提示：“已开启 3 路并行开发，完成后无冲突自动合并并跑定向验证”。",
+                back: "单入口直接识别独立模块边界并发起 3 路并行写，无需独立规划角色串行倒手。",
+                gateType: "clear",
+                gateLabel: "无阻断：智能识别并行机会",
+                score: 2,
+                quote: "一句话就自动帮我并行加速，不用我操心拆规则。"
+              }
+            },
+            {
+              before: {
+                action: "查看系统排出的并行计划。",
+                front: "列出 3 个独立 worktree 写节点，以及串在最末尾的验证、审查、验收节点。",
+                back: "默认开启 worktree_isolation=\"parallel\" 与 worktree_merge_mode=\"ask\"（project_config.py:59-60），后台已埋下 3 张人工 MR 弹窗与串行验证排队。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：预设逐分支 MR 审批与末尾串行全量验证",
+                score: -1,
+                quote: "还没开始干活，就已经预感到一会儿要点一堆确认。"
+              },
+              after: {
+                action: "快速扫一眼并行分工卡（免繁琐确认）。",
+                front: "展示 3 个模块的并行分工卡片，明确“无冲突自动合入，仅代码冲突时才求助”。",
+                back: "采用 worktree_merge_mode=\"auto\"，同时为各个模块准备定向增量单测映射。",
+                gateType: "clear",
+                gateLabel: "无阻断：轻量分工预览",
+                score: 1,
+                quote: "分工清楚，没冲突就不打扰我，这才是合理的并行。"
+              }
+            },
+            {
+              before: {
+                action: "等待 3 个 subagent 同时写代码并汇总。",
+                front: "前半段 3 个助手确实同时在写；但一写完立刻连续弹出 3 张「合并请求（MR/PR）」审批卡，少点一张后面全卡死。",
+                back: "max_writers=4 支持最多 4 路并行写（host_v6.py:1658-1660），但每个节点结束生成分支后 pending_merges 阻塞所有下游 test 与 review（host_v6.py:1643-1650）。",
+                gateType: "soft",
+                gateLabel: "半并行痛点：写完即弹 3 次人工 MR 卡锁死下游",
+                score: -1,
+                quote: "前半段一起写确实快，结果写完连弹 3 个弹窗让我签字开门！"
+              },
+              after: {
+                action: "看着 3 路任务陆续变绿完成。",
+                front: "3 个模块依次完成并静默合入主工作区，前台实时刷新进度条，全程零弹窗。",
+                back: "无冲突自动快进合入工作区（仅在真实 merge 冲突时才挂起询问用户），直接释放测试队列。",
+                gateType: "clear",
+                gateLabel: "真并行顺滑收口：无冲突自动合入",
+                score: 2,
+                quote: "3 个模块齐刷刷完成自动汇合，全程丝滑没被打断。"
+              }
+            },
+            {
+              before: {
+                action: "收尾前发现通知模块有个变量名拼错 1 行，顺手改掉。",
+                front: "改完 1 行后画面一转，提示之前已跑完的测试、L2 审查与验收全部失效，必须重新走一遍验证链。",
+                back: "全树输入哈希改变后，host_v6.py:1565-1584 将上游及下游已完成的 verify/review/accept 级联标为 stale，强制全部作废重跑。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：全树哈希级联作废（改 1 行全链重来）",
+                score: -2,
+                quote: "我就改了一个拼写错误，凭什么把刚才好不容易审完的内容全部作废重来？！"
+              },
+              after: {
+                action: "直接顺手修正通知模块的 1 行拼写错误。",
+                front: "只针对通知模块重跑 2 秒定向单测并更新回执；支付与库存模块的绿色通过状态继续保留。",
+                back: "按模块维度跟踪输入摘要，局部修改仅使受影响模块的测试失效，其余模块复用已通过回执。",
+                gateType: "clear",
+                gateLabel: "增量局部重验：改哪验哪，保留有效回执",
+                score: 2,
+                quote: "改哪验哪，几秒补测完，不折腾其他好好的模块。"
+              }
+            },
+            {
+              before: {
+                action: "等待整套验证与审查流程跑完。",
+                front: "屏幕长时间停在等待状态：写代码并行的 1 分钟被 5 分钟的拷库、全量测试和两位审查官轮番审读耗尽。",
+                back: "必须等全部写节点合并完（host_v6.py:1474-1504）；每次整仓 copytree 到 /tmp 从零编译+全量单测（profiles.py:272-353）；跨 3 模块又强插 liege-maximo（逐 read 起子进程）和末尾串行 megatronus。",
+                gateType: "soft",
+                gateLabel: "验证重灾区：整仓 copytree + 全量重跑 + 强制串行两轮审查",
+                score: -2,
+                quote: "写代码并行了 1 分钟，排队跑拷贝、全量测试和两位审查官却等了 5 分钟！"
+              },
+              after: {
+                action: "等待工作区定向测试与回归完成。",
+                front: "某个模块一写完就先跑该模块的轻量快测（写测流水线重叠），合并后跑一次受影响回归并输出真实命令退出码。",
+                back: "免除整仓 copytree，利用现有构建缓存跑真实定向单测并记录 stdout SHA-256 与退出码；light 档不强插 L2/验收（需时可一键召唤）。",
+                gateType: "clear",
+                gateLabel: "保留真实证据：写测流水线重叠 + 免全盘重拷",
+                score: 2,
+                quote: "真跑测试、有真实退出码，又快又安心。"
+              }
+            },
+            {
+              before: {
+                action: "核对最终交付结果。",
+                front: "收到长篇流水线战报，里面堆满 3 棵 worktree 分支 SHA、重验 stale 记录和多个审查子会话摘要。",
+                back: "账本写入大量合并、stale 重算与多轮桥接事件，用户实际总耗时并没有因为并行而缩短多少。",
+                gateType: "soft",
+                gateLabel: "半并行低效收尾：高仪式噪声掩盖并行价值",
+                score: -1,
+                quote: "名义上是多代理并行，实际体验比单个助手顺着写还累。"
+              },
+              after: {
+                action: "查看按模块分组的交付卡片并决定是否提交。",
+                front: "精简呈现 3 个模块的各自改动摘要、全部真实通过的测试退出码、以及一键可撤销的 Git 基线点。",
+                back: "保留简洁审计摘要与真实命令回执，未私自执行 git push 等不可逆操作。",
+                gateType: "clear",
+                gateLabel: "高效收尾：真正享受到并行加速红利",
+                score: 2,
+                quote: "并行提速真感受到了，干脆利落！"
+              }
+            }
+          ]
+        },
+        {
+          id: "s5",
+          shortTitle: "场景 5：权限绕过/卡死与空转",
+          title: "场景 5：权限异常与模型空转现场（规则打架、误绕过与反复撞墙烧光 Token）",
+          sub: "撞墙空转烧 Token vs 单一权限+原位熔断",
+          stages: [
+            {
+              before: {
+                action: "用户随口说“帮我改相关文件并装一下缺失依赖”。",
+                front: "界面没有任何可见的权限档位提示，直接开始转接流程。",
+                back: "prompt hook 仅靠对话文本正则猜模式（cybertron.js:52-56），措辞擦边时极易误切为 danger-full-access 或漏配后续授权。",
+                gateType: "soft",
+                gateLabel: "无谓软门禁：靠正则暗中猜权限档位，用户毫无感知",
+                score: 0,
+                quote: "我只是随口一句话，到底给了多大权限我根本心里没数。"
+              },
+              after: {
+                action: "用户在显式权限档位下输入同一需求。",
+                front: "界面顶部常驻清晰的「当前权限胶囊」（默认 light 工作区可控），全局高权限必须显式点击开启。",
+                back: "移除对话正则暗猜，以显式 UI/配置状态作为唯一权限档位来源。",
+                gateType: "clear",
+                gateLabel: "显式可见：绝不靠正则偷猜用户意图",
+                score: 1,
+                quote: "权限边界清清楚楚摆在眼前，很踏实。"
+              }
+            },
+            {
+              before: {
+                action: "系统读取静态角色表并启动子代理。",
+                front: "模型读到的提示与静态表写着它能跑 ruff/make 等白名单 shell、能改 src/**。",
+                back: "运行时 ctx.session.update 又用另一套规则整表覆写 permissions（cybertron.js:1201-1225，hook_logic.mjs:42-90）；若误触 danger-full-access 则直接下发 edit:* allow，反而绕过原有代码/测试隔离。",
+                gateType: "soft",
+                gateLabel: "规则打架：静态表、运行时覆写与钩子各说各话",
+                score: -1,
+                quote: "到底以哪套规则为准？怎么一会儿放太宽一会儿又拦死？"
+              },
+              after: {
+                action: "主会话或按需角色加载统一权限视图。",
+                front: "助手拿到的可用工具列表与后台真实拦截逻辑 100% 对齐，不会出现“表面能用、一调就报错”的诱骗。",
+                back: "单一权限真相源：不可用工具直接裁剪，保留工具均与前置引擎一致。",
+                gateType: "clear",
+                gateLabel: "单一真相源：彻底消除静态与动态规则冲突",
+                score: 2,
+                quote: "模型和引擎看同一份规则，不再自己骗自己。"
+              }
+            },
+            {
+              before: {
+                action: "助手尝试运行构建命令或删除旧文件。",
+                front: "屏幕不停闪烁“重试中”，上下文迅速膨胀，助手反复换参数调用工具却连续失败。",
+                back: "execute.before 强杀已放行 shell（cybertron.js:918-919）；触发 needs_grant 却报错让子代理去调它无权调用的 cy_escalate/cy_ask（L553,751-752,862-863,1287）；且 MegatronusCircuitBreaker 仅在单测中存在（policy.py:29-33），运行时无熔断，模型空转耗尽 18-40 步额度！",
+                gateType: "soft",
+                gateLabel: "Token 黑洞：误导报错 + 运行时无熔断导致死循环空转",
+                score: -2,
+                quote: "它卡在一个报错里自己跟自己死磕了十几轮，上下文和 Token 全烧光了！"
+              },
+              after: {
+                action: "助手遇到真正需要确认的高危动作（如装依赖或外部写）。",
+                front: "第 1 次遇阻立刻原位暂停并弹出一张清晰确认卡；若底层确实不可行，连续失败 2 次自动熔断并给出明确人话解释。",
+                back: "运行时接入连续失败熔断器；高危缺权时原位挂起触发宿主单步确认卡，不向子模型输出无权调用的误导指令。",
+                gateType: "clear",
+                gateLabel: "运行时熔断 + 原位单步确认：零空转浪费",
+                score: 2,
+                quote: "一次就问清楚了，绝不瞎重试浪费我的 Token 和时间。"
+              }
+            },
+            {
+              before: {
+                action: "用户好不容易等子代理退回入口并点击同意授权。",
+                front: "刚点完同意，系统却新开了一个什么都不记得的“失忆新助手”，从头重新读所有文件；做第 2 个同类动作时又卡住。",
+                back: "cybertron.js:954-955 禁止复用旧子会话 ID，强制丢弃已读上下文重跑；且 cy_escalate 默认 mode='once'（max_uses=1，host_v6.py:302），在 before() 消费后立即失效（L2363-2364）。",
+                gateType: "soft",
+                gateLabel: "无谓损耗：批完强制失忆重开 + 一次性授权即用即废",
+                score: -2,
+                quote: "我明明刚刚点过同意，为什么新助手把刚才读过的代码又重新读了一遍，然后下个文件又卡住？"
+              },
+              after: {
+                action: "用户在原位审批卡点击“本轮运行允许”或“单次批准”。",
+                front: "原助手带着完整上下文立刻从断点继续干活，无需重读任何文件；同类安全动作本轮不再重复弹窗。",
+                back: "挂起恢复复用原会话上下文，免除重复 Token 消耗；支持可选 run 级有限复用 Grant。",
+                gateType: "clear",
+                gateLabel: "原位续接：保留上下文，告别失忆重读",
+                score: 2,
+                quote: "点完同意接着干，上下文没丢，省了一大笔 Token！"
+              }
+            },
+            {
+              before: {
+                action: "助手误用 edit 工具或漏过前置校验，继续做完后续步骤。",
+                front: "前面一路绿灯让你以为快完成了，最后结算突然报错“未授权修改”，刚才的成果瞬间被回滚清零！",
+                back: "外部写入拦截仅盯 write（cybertron.js:823），edit 路径直到 finish 才触发 unapproved_external（host_v6.py:2763-2770）或被 ScopeGuard 全量回滚（L2708）。",
+                gateType: "soft",
+                gateLabel: "静默绕过后事后翻脸：前期漏拦，结算全盘清零",
+                score: -2,
+                quote: "前面让我跑半天都不拦，最后全部做完了才告诉我无效并回滚？！"
+              },
+              after: {
+                action: "校验权限引擎与回执。",
+                front: "所有编辑工具（write/edit/delete）与命令在动手前走同一把尺子：能改就彻底通过，不能改在动手第 1 秒就拦截。",
+                back: "统一前置权限拦截器与硬红线检查，杜绝 write/edit 口径差异造成的先放后杀。",
+                gateType: "clear",
+                gateLabel: "统一前门拦截：零绕过、零事后清零",
+                score: 1,
+                quote: "规矩前后一致，不再先放水再翻脸。"
+              }
+            },
+            {
+              before: {
+                action: "查看任务结束后的上下文与账单。",
+                front: "常因撞到 18/40 步上限被迫安全停机，满屏都是无意义的权限报错与重启碎片。",
+                back: "多轮试错 + 强制丢弃重建子会话导致 Token 消耗放大 3-5 倍，任务却可能半途而废。",
+                gateType: "soft",
+                gateLabel: "高耗低效：上下文爆满，Token 大量空耗",
+                score: -1,
+                quote: "Token 花了平常好几倍，结果活还没干完。"
+              },
+              after: {
+                action: "查看简洁结果与真实证据。",
+                front: "上下文紧凑干净，每一步操作、每一次授权和每一笔 Token 都花在真正解决问题的刀刃上。",
+                back: "记录清晰授权与命令审计，无无效空转步数消耗。",
+                gateType: "clear",
+                gateLabel: "干净高效：Token 全用于真实产出",
+                score: 2,
+                quote: "既守住了安全红线，又不再空转烧 Token 了！"
+              }
+            }
+          ]
+        }
+      ];
+
+      /* 4. 3-Tier Governance Matrix Data (strictly from RCA analyst Section 4) */
+      const TIERS = [
+        {
+          key: "light",
+          name: "light（日常默认）",
+          badge: "默认推荐 · 低摩擦",
+          desc: "放开 11 类可逆软门禁（单入口直接改码+单测、免 8 字段计划表单、增量工作区验证、真并行自动合入与运行时防空转），5 类不可逆硬红线 100% 锁死。"
+        },
+        {
+          key: "standard",
+          name: "standard（标准协作）",
+          badge: "团队协作 · 平衡态",
+          desc: "简单单节点直连，跨模块/公共接口触发轻量 L2 审查与自动合入（冲突才弹卡），所有不可逆硬红线 100% 锁死。"
+        },
+        {
+          key: "strict",
+          name: "strict（严格合规 / 固件硬件）",
+          badge: "强审计 · 全量隔离",
+          desc: "完整启用 13 角色物理分离、cy_plan 全校验、Risk.INTERFACE 阻塞重规划与 copytree + sandbox-exec 核验。"
+        }
+      ];
+
+      const MATRIX_ROWS = [
+        {
+          item: "入口会话与角色合并",
+          kind: "soft",
+          kindLabel: "软门禁",
+          light: "放开：单入口主会话直接读/写项目文件并运行测试，零强制 prima->thirteenth->solus 跳数",
+          standard: "按需：简单单节点直连；跨模块自动拆规划与独立审查子会话",
+          strict: "完整启用：prima 编排 + thirteenth 规划 + 13 角色物理职责分离",
+          source: ".opencode/agents/prima.md · thirteenth.md · registry.py"
+        },
+        {
+          item: "源码与测试同会话修改",
+          kind: "soft",
+          kindLabel: "软门禁",
+          light: "放开：允许同一工作树/会话改代码并顺便改单测（solus+alchemist 合并）",
+          standard: "可选分离：常规允许同改，涉及公共接口或大改时提示独立测试复核",
+          strict: "严格隔离：代码角色禁写 tests/**，测试角色禁写 src/**",
+          source: "graph.py:265-273 · registry.py:931-937"
+        },
+        {
+          item: "cy_plan 全量 8 字段节点 & intent 契约",
+          kind: "soft",
+          kindLabel: "软门禁",
+          light: "免除前置表单：仅记录轻量意图摘要与变更目标",
+          standard: "简版契约：记录目标与 done 验收项，免手写复杂依赖边",
+          strict: "完整校验：全字段 Schema + _plan_review 全部阻塞规则",
+          source: "cybertron.js:118-140, 254-300 · host_v6.py:1046-1282"
+        },
+        {
+          item: "Risk.INTERFACE 阈值（>200行/>1模块/接口文件）",
+          kind: "soft",
+          kindLabel: "软门禁",
+          light: "降级为可视化提示：不因超 200 行或跨模块而中断并强制 thirteenth 重规划",
+          standard: "提示并触发轻量 L2：自动追加单步 diff 审查，不推翻重规划",
+          strict: "严格升维阻断：命中即锁定 review.l2.full + accept + build，缺节点即阻断重规划",
+          source: "gates.py:37,140 · host_v6.py:1295-1296, 1548-1561"
+        },
+        {
+          item: "并行 Worktree 与 cy_worktree_merge 审批卡",
+          kind: "soft",
+          kindLabel: "软门禁",
+          light: "默认单工作树 / 自动合入：无冲突自动快进合入，仅冲突时介入",
+          standard: "并行 Worktree + 自动合入：worktree_merge_mode=\"auto\"，冲突才弹卡",
+          strict: "并行 Worktree + 逐分支人工 MR：worktree_merge_mode=\"ask\"，合并前阻塞下游验证",
+          source: "project_config.py:59-60 · host_v6.py:2886-2895"
+        },
+        {
+          item: "项目内可逆单文件删除（cy_delete）",
+          kind: "soft",
+          kindLabel: "软门禁",
+          light: "放开（Git 可恢复免弹窗）：仅记录审计日志并提示可 git checkout 恢复",
+          standard: "批量/重要目录提示确认，单文件可配免批",
+          strict: "100% 逐个强制 dangerous.confirm 审批",
+          source: "cybertron.js:738-755 · host_v6.py:716-750"
+        },
+        {
+          item: "隔离副本 copytree & bridge() 常驻化",
+          kind: "soft",
+          kindLabel: "性能软门禁",
+          light: "常驻内核 + 增量检查：仅在项目工作区跑无网络单测，免除全盘 shutil.copytree 与重复子进程冷启动",
+          standard: "常驻内核 + 目标沙箱：只读隔离跑全套 test/lint",
+          strict: "完整 copytree + sandbox-exec + 前后全树 SHA-256 核验",
+          source: "cybertron.js:93-116 · fenced_shell.py:59-94 · profiles.py:272-353"
+        },
+        {
+          item: "定向增量验证与局部复用（防改 1 行全链 stale 作废）",
+          kind: "soft",
+          kindLabel: "验证软门禁",
+          light: "工作区定向单测 + 局部复用：改哪测哪，未受影响模块保留通过回执，改 typo 不推翻整条验证链",
+          standard: "开发期跑定向单测，收尾跑一次全量回归；仅变动模块触发轻量复审",
+          strict: "全树哈希强绑定：固定整仓 copytree + 全量测试/编译，任一微调即触发 review/accept 级联 stale 重跑",
+          source: "profiles.py:272-353 · host_v6.py:512-534,1565-1584"
+        },
+        {
+          item: "多 Subagent 并发上限与写测流水线重叠",
+          kind: "soft",
+          kindLabel: "并行软门禁",
+          light: "最多 4 路并行写 + 无冲突自动合入 + 模块写完即跑局部快测，不因合并弹窗锁死下游",
+          standard: "最多 4 路并行写 + 自动合入（冲突才弹卡）；全部合入后统一跑回归测试与轻量 L2",
+          strict: "写范围严禁重叠（最多 4 路），默认逐分支人工 MR 确认，合并清零前阻塞所有 verify/review，accept 末尾单独串行",
+          source: "scheduler_v6.py:14-55 · host_v6.py:1474-1504,1607-1660 · worktree.py:55-116"
+        },
+        {
+          item: "单一权限真相源与显式模式开关（消除三层打架与正则猜词）",
+          kind: "soft",
+          kindLabel: "权限一致性",
+          light: "显式 UI 模式胶囊 + 单一权限表：模型所见即引擎所行，统一覆盖 write/edit/shell，绝不靠正则暗猜权限",
+          standard: "显式模式切换 + 静态与动态权限强制对齐；项目外/跨边界动作走同一前门校验",
+          strict: "保留静态 opencode.jsonc、session.update 覆写与 execute.before 三层校验，并强制校验 write/edit 口径一致",
+          source: "cybertron.js:52-56,823,918-919,1201-1225 · hook_logic.mjs:42-90 · host_v6.py:2763-2770"
+        },
+        {
+          item: "运行时空转熔断与原位续接授权（省 Token & 防死循环）",
+          kind: "soft",
+          kindLabel: "防空转机制",
+          light: "运行时接入连续失败熔断（>=2 次即停）；高危缺权原位挂起弹单步卡，批完原地续接不断上下文，支持 run 级复用",
+          standard: "运行时接入熔断器；原位单步授权后复用原会话，同类安全授权允许本轮 run 复用",
+          strict: "无自动上下文重用：缺权先中止再经 cy_escalate+cy_ask 授权并新开空白会话重跑，默认 mode='once' 消费即失效",
+          source: "policy.py:29-33,71-77 · cybertron.js:553,751-752,862-863,954-955 · host_v6.py:302,2363-2364"
+        },
+        {
+          item: "hard_denied 核心配置与账本保护（.git/**、.opencode/**、opencode.jsonc、.cybertron/runs/**、project.json、cybertron/registry.py）",
+          kind: "hard",
+          kindLabel: "不可逆硬红线",
+          light: "100% 保留拒绝",
+          standard: "100% 保留拒绝",
+          strict: "100% 保留拒绝",
+          source: "access.py:38-47 · cybertron.js:58-63 · scope_guard.py:96-97"
+        },
+        {
+          item: "敏感密钥路径读取拒绝（.env、*.pem/*.key、.ssh/**、.aws/**、.npmrc、kubeconfig*、secrets/** 等 19 类模式）",
+          kind: "hard",
+          kindLabel: "不可逆硬红线",
+          light: "100% 保留拒绝",
+          standard: "100% 保留拒绝",
+          strict: "100% 保留拒绝",
+          source: "authority.py:90-96 · hook_logic.mjs:131-150 · cybertron.js:880-891"
+        },
+        {
+          item: "项目外路径写入审批 & TOCTOU 校验（external.write、save: [] 禁永久授权、inode 一致性复核）",
+          kind: "hard",
+          kindLabel: "不可逆硬红线",
+          light: "100% 保留（原位单步审批卡）",
+          standard: "100% 保留（原位单步审批卡）",
+          strict: "100% 保留（精确单文件声明+审批卡）",
+          source: "cybertron.js:823-852, 1078-1146 · hook_logic.mjs:112-125 · grants.py:28"
+        },
+        {
+          item: "物理烧录 / 设备上电 / 远程部署 / git push / pkg.install / 强破坏命令（openocd、st-flash、esptool、docker push、kubectl、ssh/scp、rm -rf、git push --force、git reset --hard）",
+          kind: "hard",
+          kindLabel: "不可逆硬红线",
+          light: "100% 保留人工审批（原位单步确认，附目标/范围/回滚方案）",
+          standard: "100% 保留人工审批",
+          strict: "100% 保留人工审批 + 完整 Grant 链与回滚镜像核验",
+          source: "toolgate.py:15-22 · grants.py:15-29 · interceptor.py:17-36 · AGENTS.md 第 3/5 条"
+        },
+        {
+          item: "禁止伪造工具回执（真实 exit 码与输出 SHA-256，模型文字不作数）",
+          kind: "hard",
+          kindLabel: "不可逆硬红线",
+          light: "100% 保留",
+          standard: "100% 保留",
+          strict: "100% 保留",
+          source: "AGENTS.md 第 5 条 · gates.py:152-200 · cybertron-lightweight-harness-loop.md:91"
+        }
+      ];
+
+      /* State */
+      const state = {
+        theme: "dark",
+        view: "both",
+        scenarioId: "s1",
+        activeStageIdx: 2,
+        activeTier: "light",
+        matrixFilter: "all",
+        allRcaExpanded: false
+      };
+
+      /* Render KPI Cards */
+      function renderKPIs() {
+        const grid = document.getElementById("kpi-grid");
+        grid.innerHTML = KPI_DATA.map((k) => `
+          <article class="kpi-card">
+            <div class="kpi-head">
+              <h3 class="kpi-label">${k.label}</h3>
+              <span class="kpi-icon">${svgIcon(k.icon, 16)}</span>
+            </div>
+            <div class="kpi-compare">
+              <div class="kpi-row before">
+                <span class="kpi-tag">改造前 · v0.11.2</span>
+                <span class="kpi-value">${k.before}</span>
+              </div>
+              <div class="kpi-row after">
+                <span class="kpi-tag">改造后 · 目标态</span>
+                <span class="kpi-value">${k.after}</span>
+              </div>
+            </div>
+            <div class="kpi-evidence">${k.evidence}</div>
+          </article>
+        `).join("");
+      }
+
+      /* Render 5 Root Cause Cards */
+      function renderRCAs() {
+        const list = document.getElementById("rca-list");
+        list.innerHTML = RCA_DATA.map((item, idx) => `
+          <article class="rca-card" data-expanded="${idx === 0 ? "true" : "false"}" data-rca-idx="${idx}">
+            <button type="button" class="rca-head" aria-expanded="${idx === 0 ? "true" : "false"}">
+              <div class="rca-head-main">
+                <span class="rca-num">${item.id}</span>
+                <div class="rca-title-wrap">
+                  <h3 class="rca-title">${item.title}</h3>
+                  <div class="rca-tags">
+                    <span class="pill pill-accent">${svgIcon("check", 12)} UX 原则：${item.uxPrinciple}</span>
+                    <span class="pill pill-info">${svgIcon("code", 12)} ${item.evidences.length} 组源码证据</span>
+                  </div>
+                </div>
+              </div>
+              <span class="rca-chevron">${svgIcon("chevronDown", 18)}</span>
+            </button>
+            <div class="rca-summary-grid">
+              <div class="rca-box pain">
+                <h4 class="rca-box-title">${svgIcon("alertCircle", 14)} 用户痛点表象</h4>
+                <p>${item.pain}</p>
+              </div>
+              <div class="rca-box root">
+                <h4 class="rca-box-title">${svgIcon("zap", 14)} 底层架构根因</h4>
+                <p>${item.root}</p>
+              </div>
+              <div class="rca-box ux">
+                <h4 class="rca-box-title">${svgIcon("shield", 14)} 对应 UX 设计原则</h4>
+                <p>${item.uxPrinciple}</p>
+              </div>
+            </div>
+            <div class="rca-evidence-drawer">
+              <h4 class="evidence-heading">${svgIcon("code", 14)} 仓库源码证据（file:line）</h4>
+              <ul class="evidence-list">
+                ${item.evidences.map((ev) => `<li>${ev}</li>`).join("")}
+              </ul>
+            </div>
+          </article>
+        `).join("");
+
+        list.querySelectorAll(".rca-head").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const card = btn.closest(".rca-card");
+            const next = card.getAttribute("data-expanded") !== "true";
+            card.setAttribute("data-expanded", String(next));
+            btn.setAttribute("aria-expanded", String(next));
+            syncToggleAllBtn();
+          });
+        });
+      }
+
+      function syncToggleAllBtn() {
+        const cards = Array.from(document.querySelectorAll(".rca-card"));
+        const allOpen = cards.every((c) => c.getAttribute("data-expanded") === "true");
+        state.allRcaExpanded = allOpen;
+        const btn = document.getElementById("toggle-all-rca");
+        btn.querySelector("span").textContent = allOpen ? "收起全部证据" : "展开全部证据";
+      }
+
+      /* Render Scenario Tabs */
+      function renderScenarioTabs() {
+        const tabs = document.getElementById("scenario-tabs");
+        tabs.innerHTML = SCENARIOS.map((sc) => `
+          <button
+            type="button"
+            class="scenario-tab"
+            role="tab"
+            data-scenario-id="${sc.id}"
+            aria-selected="${sc.id === state.scenarioId ? "true" : "false"}"
+          >
+            <span>
+              <strong>${sc.shortTitle}</strong>
+              <span class="scenario-tab-sub">${sc.sub}</span>
+            </span>
+          </button>
+        `).join("");
+
+        tabs.querySelectorAll(".scenario-tab").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.scenarioId = btn.getAttribute("data-scenario-id");
+            renderScenarioTabs();
+            renderChart();
+            renderSwimlane();
+          });
+        });
+      }
+
+      function currentScenario() {
+        return SCENARIOS.find((s) => s.id === state.scenarioId) || SCENARIOS[0];
+      }
+
+      /* Smooth Catmull-Rom / Cubic Bezier SVG path helper */
+      function buildSmoothPath(points) {
+        if (!points.length) return "";
+        if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+        let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+        for (let i = 0; i < points.length - 1; i++) {
+          const p0 = points[i === 0 ? i : i - 1];
+          const p1 = points[i];
+          const p2 = points[i + 1];
+          const p3 = points[i + 2 < points.length ? i + 2 : i + 1];
+          const cp1x = p1.x + (p2.x - p0.x) / 6;
+          const cp1y = p1.y + (p2.y - p0.y) / 6;
+          const cp2x = p2.x - (p3.x - p1.x) / 6;
+          const cp2y = p2.y - (p3.y - p1.y) / 6;
+          d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+        }
+        return d;
+      }
+
+      /* Render Interactive SVG Chart */
+      function renderChart() {
+        const sc = currentScenario();
+        const svg = document.getElementById("emotion-svg");
+        const W = 960;
+        const H = 320;
+        const pad = { left: 72, right: 44, top: 28, bottom: 52 };
+        const plotW = W - pad.left - pad.right;
+        const plotH = H - pad.top - pad.bottom;
+
+        const yLevels = [2, 1, 0, -1, -2];
+        const yLabels = {
+          "2": "+2 流畅惊喜",
+          "1": "+1 顺畅安心",
+          "0": "0 中性平淡",
+          "-1": "-1 烦躁等待",
+          "-2": "-2 阻断受挫"
+        };
+
+        function xFor(i) {
+          return pad.left + (i / (STAGES.length - 1)) * plotW;
+        }
+        function yFor(val) {
+          return pad.top + ((2 - val) / 4) * plotH;
+        }
+
+        const beforePts = sc.stages.map((st, i) => ({ x: xFor(i), y: yFor(st.before.score), val: st.before.score }));
+        const afterPts = sc.stages.map((st, i) => ({ x: xFor(i), y: yFor(st.after.score), val: st.after.score }));
+
+        const showBefore = state.view !== "after";
+        const showAfter = state.view !== "before";
+
+        const beforePath = buildSmoothPath(beforePts);
+        const afterPath = buildSmoothPath(afterPts);
+        const yZero = yFor(0);
+
+        const activeX = xFor(state.activeStageIdx);
+
+        let markup = `
+          <defs>
+            <linearGradient id="grad-before" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--color-destructive)" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="var(--color-destructive)" stop-opacity="0.01"/>
+            </linearGradient>
+            <linearGradient id="grad-after" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--color-accent)" stop-opacity="0.24"/>
+              <stop offset="100%" stop-color="var(--color-accent)" stop-opacity="0.02"/>
+            </linearGradient>
+          </defs>
+        `;
+
+        /* Highlight band for active stage */
+        markup += `
+          <rect x="${(activeX - 42).toFixed(1)}" y="${pad.top - 8}" width="84" height="${plotH + 16}" rx="10"
+            fill="var(--color-info)" fill-opacity="0.08" stroke="var(--color-info)" stroke-opacity="0.35" stroke-dasharray="4 3"/>
+        `;
+
+        /* Horizontal grid & Y labels */
+        yLevels.forEach((lv) => {
+          const y = yFor(lv).toFixed(1);
+          const isZero = lv === 0;
+          markup += `
+            <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}"
+              stroke="var(--color-border)" stroke-width="${isZero ? "1.5" : "1"}"
+              stroke-opacity="${isZero ? "0.85" : "0.45"}" ${isZero ? "" : 'stroke-dasharray="4 4"'} />
+            <text x="${pad.left - 10}" y="${Number(y) + 4}" text-anchor="end"
+              font-size="11" font-family="var(--font-mono)" fill="var(--color-muted-foreground)">${lv > 0 ? "+" + lv : lv}</text>
+          `;
+        });
+
+        /* Vertical stage lines & X labels */
+        STAGES.forEach((name, i) => {
+          const x = xFor(i).toFixed(1);
+          const isActive = i === state.activeStageIdx;
+          markup += `
+            <line x1="${x}" y1="${pad.top}" x2="${x}" y2="${pad.top + plotH}"
+              stroke="var(--color-border)" stroke-opacity="0.3" stroke-width="1"/>
+            <text x="${x}" y="${H - 18}" text-anchor="middle"
+              font-size="12.5" font-weight="${isActive ? "700" : "600"}"
+              fill="${isActive ? "var(--text-info)" : "var(--color-foreground)"}"
+              style="cursor:pointer" data-stage-click="${i}">${i + 1}. ${name}</text>
+          `;
+        });
+
+        /* Area + Curve Before */
+        if (showBefore) {
+          const areaB = `${beforePath} L ${beforePts[beforePts.length - 1].x.toFixed(1)} ${yZero.toFixed(1)} L ${beforePts[0].x.toFixed(1)} ${yZero.toFixed(1)} Z`;
+          markup += `
+            <path d="${areaB}" fill="url(#grad-before)" opacity="0.7"/>
+            <path d="${beforePath}" fill="none" stroke="var(--color-destructive)" stroke-width="3" stroke-linecap="round"/>
+          `;
+        }
+
+        /* Area + Curve After */
+        if (showAfter) {
+          const areaA = `${afterPath} L ${afterPts[afterPts.length - 1].x.toFixed(1)} ${yZero.toFixed(1)} L ${afterPts[0].x.toFixed(1)} ${yZero.toFixed(1)} Z`;
+          markup += `
+            <path d="${areaA}" fill="url(#grad-after)" opacity="0.8"/>
+            <path d="${afterPath}" fill="none" stroke="var(--color-accent)" stroke-width="3" stroke-linecap="round"/>
+          `;
+        }
+
+        /* Data points & interactive columns */
+        sc.stages.forEach((st, i) => {
+          const x = xFor(i);
+          if (showBefore) {
+            const yb = beforePts[i].y;
+            markup += `
+              <circle cx="${x.toFixed(1)}" cy="${yb.toFixed(1)}" r="${i === state.activeStageIdx ? "7" : "5.5"}"
+                fill="var(--color-card)" stroke="var(--color-destructive)" stroke-width="3"/>
+              <text x="${x.toFixed(1)}" y="${(yb + (st.before.score >= st.after.score && showAfter ? -12 : 18)).toFixed(1)}"
+                text-anchor="middle" font-size="11" font-weight="700" font-family="var(--font-mono)"
+                fill="var(--text-destructive)">${st.before.score > 0 ? "+" + st.before.score : st.before.score}</text>
+            `;
+          }
+          if (showAfter) {
+            const ya = afterPts[i].y;
+            markup += `
+              <circle cx="${x.toFixed(1)}" cy="${ya.toFixed(1)}" r="${i === state.activeStageIdx ? "7" : "5.5"}"
+                fill="var(--color-card)" stroke="var(--color-accent)" stroke-width="3"/>
+              <text x="${x.toFixed(1)}" y="${(ya - 12).toFixed(1)}"
+                text-anchor="middle" font-size="11" font-weight="700" font-family="var(--font-mono)"
+                fill="var(--text-accent)">${st.after.score > 0 ? "+" + st.after.score : st.after.score}</text>
+            `;
+          }
+
+          /* Invisible column hit area for easy hover + click + keyboard focus */
+          markup += `
+            <rect class="chart-node-hit" x="${(x - 42).toFixed(1)}" y="${pad.top - 10}" width="84" height="${plotH + 45}"
+              fill="transparent" tabindex="0" role="button"
+              aria-label="${STAGES[i]}：改造前 ${st.before.score} 分，改造后 ${st.after.score} 分，点击定位泳道"
+              data-stage-hit="${i}"/>
+          `;
+        });
+
+        svg.innerHTML = markup;
+
+        /* Attach hover & click handlers */
+        const tooltip = document.getElementById("chart-tooltip");
+        const wrap = document.getElementById("svg-wrap");
+
+        function showTooltip(idx) {
+          const st = sc.stages[idx];
+          const xRatio = (idx / (STAGES.length - 1));
+          const wrapRect = wrap.getBoundingClientRect();
+          const leftPx = Math.max(8, Math.min(wrapRect.width - 278, xRatio * (wrapRect.width - 120) + 40));
+          tooltip.style.left = `${leftPx}px`;
+          tooltip.style.top = `10px`;
+
+          let html = `
+            <div class="tooltip-title">
+              <span>${idx + 1}. ${STAGES[idx]}</span>
+              <span class="mono" style="font-size:0.72rem; color: var(--text-info)">点击定位列</span>
+            </div>
+          `;
+          if (showBefore) {
+            html += `
+              <div class="tooltip-row before">
+                <strong style="color:var(--text-destructive)">改造前 (${st.before.score > 0 ? "+" + st.before.score : st.before.score})：</strong>
+                <span>${st.before.quote}</span>
+              </div>
+            `;
+          }
+          if (showAfter) {
+            html += `
+              <div class="tooltip-row after">
+                <strong style="color:var(--text-accent)">改造后 (${st.after.score > 0 ? "+" + st.after.score : st.after.score})：</strong>
+                <span>${st.after.quote}</span>
+              </div>
+            `;
+          }
+          tooltip.innerHTML = html;
+          tooltip.classList.add("visible");
+        }
+
+        function hideTooltip() {
+          tooltip.classList.remove("visible");
+        }
+
+        svg.querySelectorAll("[data-stage-hit]").forEach((el) => {
+          const idx = Number(el.getAttribute("data-stage-hit"));
+          el.addEventListener("mouseenter", () => showTooltip(idx));
+          el.addEventListener("focus", () => showTooltip(idx));
+          el.addEventListener("mouseleave", hideTooltip);
+          el.addEventListener("blur", hideTooltip);
+          el.addEventListener("click", () => focusStageInSwimlane(idx, true));
+          el.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              focusStageInSwimlane(idx, true);
+            }
+          });
+        });
+
+        svg.querySelectorAll("[data-stage-click]").forEach((el) => {
+          el.addEventListener("click", () => {
+            focusStageInSwimlane(Number(el.getAttribute("data-stage-click")), true);
+          });
+        });
+
+        /* Quick stage pills */
+        const pills = document.getElementById("stage-quick-pills");
+        pills.innerHTML = STAGES.map((name, i) => `
+          <button type="button" class="stage-pill-btn ${i === state.activeStageIdx ? "active" : ""}" data-quick-stage="${i}">
+            <span>${i + 1}. ${name}</span>
+          </button>
+        `).join("");
+
+        pills.querySelectorAll("[data-quick-stage]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            focusStageInSwimlane(Number(btn.getAttribute("data-quick-stage")), true);
+          });
+        });
+      }
+
+      function focusStageInSwimlane(idx, shouldScroll) {
+        state.activeStageIdx = idx;
+        renderChart();
+        renderSwimlane();
+
+        if (!shouldScroll) return;
+        const desktopTarget = document.querySelector(`.swimlane-stage-th[data-stage-col="${idx}"]`);
+        const mobileTarget = document.querySelector(`.mobile-stage-card[data-stage-mobile="${idx}"]`);
+        const isMobile = window.innerWidth < 768;
+        const target = isMobile ? mobileTarget : desktopTarget;
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+        }
+      }
+
+      function emotionIcon(score) {
+        if (score >= 1) return svgIcon("smile", 15);
+        if (score === 0) return svgIcon("meh", 15);
+        return svgIcon("frown", 15);
+      }
+
+      function gateBadgeClass(type) {
+        if (type === "soft") return "gate-soft";
+        if (type === "hard") return "gate-hard";
+        if (type === "info") return "gate-info";
+        return "gate-clear";
+      }
+
+      function gateIcon(type) {
+        if (type === "hard") return svgIcon("lock", 12);
+        if (type === "soft") return svgIcon("alertCircle", 12);
+        if (type === "info") return svgIcon("shield", 12);
+        return svgIcon("check", 12);
+      }
+
+      function fmtScore(s) {
+        return s > 0 ? `+${s}` : `${s}`;
+      }
+
+      /* Render Swimlane (Desktop Table + Mobile Stacked Cards) */
+      function renderSwimlane() {
+        const sc = currentScenario();
+        document.getElementById("active-scenario-badge").textContent = sc.title;
+
+        const rowsMeta = [
+          { key: "action", label: "用户动作" },
+          { key: "front", label: "前台所见" },
+          { key: "back", label: "后台真实发生" },
+          { key: "gate", label: "门禁与打断标签" },
+          { key: "emotion", label: "情绪与心声" }
+        ];
+
+        function renderCellContent(stageObj, rowKey) {
+          const b = stageObj.before;
+          const a = stageObj.after;
+
+          function renderHalf(side, data) {
+            const sideCls = side === "before" ? "lane-before" : "lane-after";
+            const sideLabel = side === "before" ? "改造前" : "改造后";
+            let inner = "";
+            if (rowKey === "action") {
+              inner = `<p class="lane-body">${data.action}</p>`;
+            } else if (rowKey === "front") {
+              inner = `<p class="lane-body">${data.front}</p>`;
+            } else if (rowKey === "back") {
+              inner = `<p class="lane-body">${data.back}</p>`;
+            } else if (rowKey === "gate") {
+              inner = `<span class="gate-badge ${gateBadgeClass(data.gateType)}">${gateIcon(data.gateType)} <span>${data.gateLabel}</span></span>`;
+            } else if (rowKey === "emotion") {
+              inner = `
+                <div class="emotion-line" style="color:${side === "before" ? "var(--text-destructive)" : "var(--text-accent)"}">
+                  ${emotionIcon(data.score)}
+                  <span class="mono">分值 ${fmtScore(data.score)}</span>
+                </div>
+                <p class="emotion-quote">“${data.quote}”</p>
+              `;
+            }
+            return `
+              <div class="lane-block ${sideCls}">
+                <span class="lane-tag">${sideLabel}</span>
+                ${inner}
+              </div>
+            `;
+          }
+
+          return `<div class="lane-stack">${renderHalf("before", b)}${renderHalf("after", a)}</div>`;
+        }
+
+        /* Desktop Table */
+        const table = document.getElementById("swimlane-table");
+        let thead = `<thead><tr><th class="swimlane-row-label" scope="col">阶段 / 维度</th>`;
+        STAGES.forEach((name, i) => {
+          const st = sc.stages[i];
+          const hl = i === state.activeStageIdx ? "is-highlighted" : "";
+          thead += `
+            <th class="swimlane-stage-th ${hl}" scope="col" data-stage-col="${i}" tabindex="0" aria-label="高亮阶段 ${i + 1}：${name}">
+              <div class="stage-th-head">
+                <span class="stage-th-title">${i + 1}. ${name}</span>
+              </div>
+              <div class="stage-scores">
+                <span class="score-mini before lane-before">前 ${fmtScore(st.before.score)}</span>
+                <span class="score-mini after lane-after">后 ${fmtScore(st.after.score)}</span>
+              </div>
+            </th>
+          `;
+        });
+        thead += `</tr></thead>`;
+
+        let tbody = `<tbody>`;
+        rowsMeta.forEach((rm) => {
+          tbody += `<tr><th class="swimlane-row-label" scope="row">${rm.label}</th>`;
+          sc.stages.forEach((st, i) => {
+            const hl = i === state.activeStageIdx ? "is-highlighted" : "";
+            tbody += `<td class="swimlane-cell ${hl}" data-stage-col="${i}">${renderCellContent(st, rm.key)}</td>`;
+          });
+          tbody += `</tr>`;
+        });
+        tbody += `</tbody>`;
+        table.innerHTML = thead + tbody;
+
+        table.querySelectorAll(".swimlane-stage-th").forEach((th) => {
+          const idx = Number(th.getAttribute("data-stage-col"));
+          th.addEventListener("click", () => focusStageInSwimlane(idx, false));
+          th.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              focusStageInSwimlane(idx, false);
+            }
+          });
+        });
+
+        /* Mobile Cards (<768px) */
+        const mobileWrap = document.getElementById("swimlane-mobile");
+        mobileWrap.innerHTML = sc.stages.map((st, i) => {
+          const hl = i === state.activeStageIdx ? "is-highlighted" : "";
+          return `
+            <article class="mobile-stage-card ${hl}" data-stage-mobile="${i}">
+              <div class="mobile-stage-head">
+                <strong style="font-size:0.92rem;">${i + 1}. ${STAGES[i]}</strong>
+                <div class="stage-scores">
+                  <span class="score-mini before lane-before">前 ${fmtScore(st.before.score)}</span>
+                  <span class="score-mini after lane-after">后 ${fmtScore(st.after.score)}</span>
+                </div>
+              </div>
+              <div class="mobile-stage-rows">
+                ${rowsMeta.map((rm) => `
+                  <div>
+                    <h4 class="mobile-row-title">${rm.label}</h4>
+                    ${renderCellContent(st, rm.key)}
+                  </div>
+                `).join("")}
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      /* Render 3-Tier Governance Cards & Matrix */
+      function renderGovernance() {
+        const tierCards = document.getElementById("tier-cards");
+        tierCards.innerHTML = TIERS.map((t) => `
+          <button type="button" class="tier-card ${t.key === state.activeTier ? "active" : ""}" data-tier-key="${t.key}" aria-pressed="${t.key === state.activeTier ? "true" : "false"}">
+            <div class="tier-card-top">
+              <span class="tier-name">${t.name}</span>
+              <span class="pill ${t.key === state.activeTier ? "pill-info" : ""}">${t.badge}</span>
+            </div>
+            <p class="tier-desc">${t.desc}</p>
+          </button>
+        `).join("");
+
+        tierCards.querySelectorAll(".tier-card").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.activeTier = btn.getAttribute("data-tier-key");
+            renderGovernance();
+          });
+        });
+
+        const activeTierObj = TIERS.find((t) => t.key === state.activeTier);
+        document.getElementById("tier-summary-pill").textContent = `当前高亮：${activeTierObj.name}`;
+
+        const filtered = MATRIX_ROWS.filter((r) => state.matrixFilter === "all" || r.kind === state.matrixFilter);
+
+        /* Desktop Table */
+        const table = document.getElementById("matrix-table");
+        table.innerHTML = `
+          <thead>
+            <tr>
+              <th style="width: 20%;">能力 / 门禁控制项</th>
+              <th style="width: 11%;">分类属性</th>
+              <th style="width: 18%;" class="${state.activeTier === "light" ? "col-active" : ""}">light（日常默认）</th>
+              <th style="width: 18%;" class="${state.activeTier === "standard" ? "col-active" : ""}">standard（标准协作）</th>
+              <th style="width: 18%;" class="${state.activeTier === "strict" ? "col-active" : ""}">strict（严格合规/硬件）</th>
+              <th style="width: 15%;">源码出处参考</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered.map((r) => {
+              const isHard = r.kind === "hard";
+              const badge = isHard
+                ? `<span class="gate-badge gate-hard">${svgIcon("lock", 12)} ${r.kindLabel}</span>`
+                : `<span class="gate-badge gate-info">${svgIcon("unlock", 12)} ${r.kindLabel}</span>`;
+              return `
+                <tr class="${isHard ? "matrix-row-hard" : ""}">
+                  <td><strong>${r.item}</strong></td>
+                  <td>${badge}</td>
+                  <td class="${state.activeTier === "light" ? "col-active" : ""}">${r.light}</td>
+                  <td class="${state.activeTier === "standard" ? "col-active" : ""}">${r.standard}</td>
+                  <td class="${state.activeTier === "strict" ? "col-active" : ""}">${r.strict}</td>
+                  <td class="mono" style="font-size:0.73rem; color: var(--color-muted-foreground);">${r.source}</td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        `;
+
+        /* Mobile Matrix Cards */
+        const mobile = document.getElementById("matrix-mobile");
+        mobile.innerHTML = filtered.map((r) => {
+          const isHard = r.kind === "hard";
+          const badge = isHard
+            ? `<span class="gate-badge gate-hard">${svgIcon("lock", 12)} ${r.kindLabel}</span>`
+            : `<span class="gate-badge gate-info">${svgIcon("unlock", 12)} ${r.kindLabel}</span>`;
+          return `
+            <article class="matrix-m-card ${isHard ? "hard" : ""}">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+                <strong style="font-size:0.86rem;">${r.item}</strong>
+                ${badge}
+              </div>
+              <div class="matrix-m-tiers">
+                <div class="matrix-m-tier ${state.activeTier === "light" ? "col-active" : ""}">
+                  <strong class="mono">light:</strong> ${r.light}
+                </div>
+                <div class="matrix-m-tier ${state.activeTier === "standard" ? "col-active" : ""}">
+                  <strong class="mono">standard:</strong> ${r.standard}
+                </div>
+                <div class="matrix-m-tier ${state.activeTier === "strict" ? "col-active" : ""}">
+                  <strong class="mono">strict:</strong> ${r.strict}
+                </div>
+              </div>
+              <div class="mono" style="font-size:0.72rem; color: var(--color-muted-foreground);">${r.source}</div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      /* Theme & View Controls */
+      function syncThemeUI() {
+        const isLight = state.theme === "light";
+        document.documentElement.setAttribute("data-theme", state.theme);
+        const btn = document.getElementById("theme-toggle");
+        btn.setAttribute("aria-pressed", String(isLight));
+        document.getElementById("theme-icon").innerHTML = svgIcon(isLight ? "moon" : "sun", 15);
+        document.getElementById("theme-label").textContent = isLight ? "深色模式" : "浅色模式";
+      }
+
+      function initControls() {
+        document.getElementById("theme-toggle").addEventListener("click", () => {
+          state.theme = state.theme === "dark" ? "light" : "dark";
+          syncThemeUI();
+        });
+
+        document.querySelectorAll("[data-view-btn]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.view = btn.getAttribute("data-view-btn");
+            document.documentElement.setAttribute("data-view", state.view);
+            document.querySelectorAll("[data-view-btn]").forEach((b) => {
+              b.setAttribute("aria-pressed", String(b === btn));
+            });
+            renderChart();
+          });
+        });
+
+        document.getElementById("toggle-all-rca").addEventListener("click", () => {
+          const next = !state.allRcaExpanded;
+          document.querySelectorAll(".rca-card").forEach((c) => {
+            c.setAttribute("data-expanded", String(next));
+            c.querySelector(".rca-head").setAttribute("aria-expanded", String(next));
+          });
+          syncToggleAllBtn();
+        });
+
+        document.querySelectorAll("[data-matrix-filter]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.matrixFilter = btn.getAttribute("data-matrix-filter");
+            document.querySelectorAll("[data-matrix-filter]").forEach((b) => {
+              b.setAttribute("aria-pressed", String(b === btn));
+            });
+            renderGovernance();
+          });
+        });
+      }
+
+      /* Bootstrap */
+      syncThemeUI();
+      initControls();
+      renderKPIs();
+      renderRCAs();
+      renderScenarioTabs();
+      renderChart();
+      renderSwimlane();
+      renderGovernance();
+    })();
+  </script>
+</body>
+</html>

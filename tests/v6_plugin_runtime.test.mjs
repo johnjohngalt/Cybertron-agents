@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { registerHooks } from 'node:module';
@@ -25,6 +25,8 @@ const sandboxAvailable = existsSync('/usr/bin/sandbox-exec') &&
 test('plugin registers native hooks and rejects invalid dispatch visibly', async () => {
   const project = mkdtempSync(path.join(tmpdir(), 'cybertron-plugin-test-'));
   mkdirSync(path.join(project, '.cybertron'));
+  writeFileSync(path.join(project, '.cybertron', 'project.json'),
+    JSON.stringify({ governance_mode: 'strict' }));
   writeFileSync(path.join(project, '.cybertron', 'models.json'),
     JSON.stringify({ schema_version: 1, agents: { prima: 'vendor/test' } }));
   const storage = new Map();
@@ -104,11 +106,13 @@ test('plugin registers native hooks and rejects invalid dispatch visibly', async
   await assert.rejects(toolHooks.get('execute.before')({ tool: 'read', agent: 'onyx-prime',
     sessionID: 'direct-solus', input: { path: 'README.md' } }), /without a Prima dispatch/);
 
-  storage.set('child/bound-shell-child', {
-    run_id: preplan.run_id, call_id: 'shell-policy-call', node_id: 'n-shell',
-    write_scope: [], external_scope: [], access_mode: 'workspace-write',
-    parent_session_id: 'parent',
-  });
+  for (const sid of ['bound-shell-child', 'bound-shell-child-2', 'bound-shell-child-3', 'bound-shell-child-4']) {
+    storage.set(`child/${sid}`, {
+      run_id: preplan.run_id, call_id: 'shell-policy-call', node_id: 'n-shell',
+      write_scope: [], external_scope: [], access_mode: 'workspace-write',
+      parent_session_id: 'parent',
+    });
+  }
   const shell = async event => toolHooks.get('execute.before')(event);
   await shell({ tool: 'shell', agent: 'vector-prime', sessionID: 'bound-shell-child',
     input: { command: 'git show HEAD' } });
@@ -116,24 +120,24 @@ test('plugin registers native hooks and rejects invalid dispatch visibly', async
     input: { command: 'git push' } }), /not allow-listed/);
   await assert.rejects(shell({ tool: 'shell', agent: 'vector-prime', sessionID: 'bound-shell-child',
     input: { command: "sh -c 'rm -rf /'" } }), /not allow-listed/);
-  await assert.rejects(shell({ tool: 'shell', agent: 'micronus-prime', sessionID: 'bound-shell-child',
+  await assert.rejects(shell({ tool: 'shell', agent: 'micronus-prime', sessionID: 'bound-shell-child-2',
     input: { command: 'make all' } }), /not allow-listed/);
-  await shell({ tool: 'shell', agent: 'nexus-prime', sessionID: 'bound-shell-child',
+  await shell({ tool: 'shell', agent: 'nexus-prime', sessionID: 'bound-shell-child-2',
     input: { command: 'openocd -f board.cfg' } });
   await assert.rejects(shell({ tool: 'shell', agent: 'prima', sessionID: 'parent',
     input: { command: 'git status' } }), /no shell allow-list/);
-  await assert.rejects(shell({ tool: 'read', agent: 'solus-prime', sessionID: 'bound-shell-child',
+  await assert.rejects(shell({ tool: 'read', agent: 'solus-prime', sessionID: 'bound-shell-child-3',
     input: { path: '.env' } }), /cannot read sensitive path/);
-  await assert.rejects(shell({ tool: 'glob', agent: 'solus-prime', sessionID: 'bound-shell-child',
+  await assert.rejects(shell({ tool: 'glob', agent: 'solus-prime', sessionID: 'bound-shell-child-3',
     input: { pattern: '.env*' } }), /cannot read sensitive path/);
-  await assert.rejects(shell({ tool: 'grep', agent: 'alchemist', sessionID: 'bound-shell-child',
+  await assert.rejects(shell({ tool: 'grep', agent: 'alchemist', sessionID: 'bound-shell-child-4',
     input: { path: '.ssh/id_rsa', pattern: 'KEY' } }), /cannot read sensitive path/);
   await assert.rejects(shell({ tool: 'read', agent: 'thirteenth', sessionID: 'preplan-child',
     input: { path: '.env' } }), /cannot read sensitive path/);
-  await assert.rejects(shell({ tool: 'edit', agent: 'solus-prime', sessionID: 'bound-shell-child',
+  await assert.rejects(shell({ tool: 'edit', agent: 'solus-prime', sessionID: 'bound-shell-child-4',
     input: { path: '.cybertron/project.json' } }), /protected/);
   assert.deepEqual([...tools.keys()], ['cy_plan', 'cy_state', 'cy_runs', 'cy_resume',
-    'cy_ask', 'cy_new_run', 'cy_escalate',
+    'cy_ask', 'cy_cancel', 'cy_new_run', 'cy_escalate',
     'cy_templates', 'cy_capabilities', 'cy_metrics', 'cy_shell', 'cy_check', 'cy_worktree_merge', 'cy_milestone', 'cy_verify', 'cy_delete', 'cy_review_reject']);
   await assert.rejects(tools.get('cy_milestone').execute({ action: 'list' },
     { agent: 'solus-prime', sessionID: 'bound-shell-child' }), /Only prima and thirteenth/);
@@ -408,7 +412,7 @@ test('plugin registers native hooks and rejects invalid dispatch visibly', async
     const shellReceipt = JSON.parse((await tools.get('cy_shell').execute({ commands: [['make']] },
       { agent: 'solus-prime', sessionID: 'shell-child', messageID: 'build', id: 'cmd' })).content);
     assert.equal(approvals.at(-1).action, 'cy_shell');
-    assert.equal(shellReceipt.status, 'pass');
+    assert.equal(shellReceipt.status, 'pass', JSON.stringify(shellReceipt));
     assert.equal(shellReceipt.receipts[0].exit, 0);
     assert.equal(existsSync(path.join(project, 'build')), false);
     const receiptEvent = readFileSync(shellPlan.events_path, 'utf8').trim().split('\n')
@@ -425,6 +429,9 @@ test('plugin handles git worktree parallel isolation and MR/PR approval card', a
   assert.equal(git('init').status, 0);
   assert.equal(git('config', 'user.name', 'Tester').status, 0);
   assert.equal(git('config', 'user.email', 'tester@example.com').status, 0);
+  mkdirSync(path.join(project, '.cybertron'));
+  writeFileSync(path.join(project, '.cybertron', 'project.json'),
+    JSON.stringify({ governance_mode: 'strict' }));
   mkdirSync(path.join(project, 'src'));
   writeFileSync(path.join(project, 'src', 'a.py'), 'A = 1\n');
   writeFileSync(path.join(project, 'src', 'b.py'), 'B = 1\n');
@@ -658,6 +665,202 @@ test('vector-prime node with requires vcs.write and once grant runs git add and 
       tool: 'shell', agent: 'vector-prime', sessionID: 'vec-child',
       input: { command: 'git commit -m "feat: add a"' },
     });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('light mode allows direct workspace roles while enforcing hard redlines and unified external edit guard', async () => {
+  const project = mkdtempSync(path.join(tmpdir(), 'cybertron-light-plugin-'));
+  try {
+    mkdirSync(path.join(project, 'src'));
+    const outsideTarget = path.join(realpathSync(path.resolve(project, '..')), `ext-edit-${Date.now()}.md`);
+    writeFileSync(outsideTarget, 'hello\n');
+    const storage = new Map();
+    const tools = new Map();
+    const toolHooks = new Map();
+    const sessionHooks = new Map();
+    const approvals = [];
+    const ctx = {
+      location: { project: { canonical: project } },
+      storage: { get: async k => storage.get(k), set: async (k, v) => storage.set(k, v), remove: async k => storage.delete(k) },
+      permission: {
+        hook: async (_name, fn) => { ctx._evalPerm = fn; },
+        assert: async req => { approvals.push(req); },
+      },
+      session: {
+        hook: async (n, fn) => sessionHooks.set(n, fn),
+        get: async ({ sessionID }) => {
+          if (sessionID === 'direct-solus') return { agent: 'solus-prime' };
+          if (sessionID === 'ext-child') return { agent: 'alpha-trion', parentID: 'parent-ext', permissions: storage.get('perms/ext-child') };
+          if (sessionID === 'planner') return { agent: 'thirteenth', parentID: 'parent-ext' };
+          return { agent: 'prima' };
+        },
+        update: async ({ sessionID, permissions }) => storage.set(`perms/${sessionID}`, permissions),
+        switchModel: async () => undefined,
+        wait: async () => undefined,
+      },
+      tool: {
+        transform: async fn => fn({ add: tool => tools.set(tool.name, tool) }),
+        hook: async (n, fn) => toolHooks.set(n, fn),
+      },
+    };
+    await plugin.setup(ctx);
+
+    // 1. Direct light mode works for solus-prime without prima dispatch.
+    const directTools = { read: {}, edit: {}, glob: {}, grep: {}, cy_plan: {}, cy_escalate: {}, subagent: {} };
+    const directCtx = { agent: 'solus-prime', sessionID: 'direct-solus', tools: directTools, system: [] };
+    await sessionHooks.get('context')(directCtx);
+    assert.ok(directTools.edit);
+    assert.equal(directTools.cy_plan, undefined);
+    assert.equal(directTools.cy_escalate, undefined);
+    assert.equal(directTools.subagent, undefined);
+    await toolHooks.get('execute.before')({
+      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-solus',
+      input: { path: 'src/app.py' },
+    });
+
+    // Hard redlines remain enforced in light direct mode.
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'read', agent: 'solus-prime', sessionID: 'direct-solus',
+      input: { path: '.env' },
+    }), /sensitive path/);
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-solus',
+      input: { path: '.cybertron/project.json' },
+    }), /protected/);
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'solus-prime', sessionID: 'direct-solus',
+      input: { command: 'rm -rf /tmp/foo' },
+    }), /dangerous command/);
+    await assert.rejects(toolHooks.get('execute.before')({
+      tool: 'edit', agent: 'solus-prime', sessionID: 'direct-solus',
+      input: { path: outsideTarget },
+    }), /external file writes require/);
+
+    // 2. Child context strips cy_escalate and cy_new_run, and external edit triggers single-file approval gate.
+    await toolHooks.get('execute.before')({
+      tool: 'subagent', sessionID: 'parent-ext', callID: 'p-ext',
+      input: { description: 'plan ext edit', agentID: 'thirteenth' },
+    });
+    await toolHooks.get('execute.after')({
+      tool: 'subagent', sessionID: 'parent-ext', callID: 'p-ext',
+      status: 'completed', input: { description: 'plan ext edit', agentID: 'thirteenth' },
+      result: { metadata: { sessionID: 'planner' } },
+    });
+    const plan = JSON.parse((await tools.get('cy_plan').execute({
+      node: {
+        node_id: 'ext_edit', capability: 'doc.write', role: 'alpha-trion',
+        objective: 'Edit outside note', write_scope: [], external_scope: [outsideTarget],
+      },
+    }, { agent: 'thirteenth', sessionID: 'planner' })).content);
+    await tools.get('cy_state').execute({ wait: true }, { agent: 'prima', sessionID: 'parent-ext' });
+    await toolHooks.get('execute.before')({
+      tool: 'subagent', sessionID: 'parent-ext', callID: 'c-ext',
+      input: { description: plan.nodes[0].card, agentID: 'alpha-trion' },
+    });
+    await toolHooks.get('execute.after')({
+      tool: 'subagent', sessionID: 'parent-ext', callID: 'c-ext',
+      status: 'completed', result: { metadata: { sessionID: 'ext-child' } },
+    });
+    const childTools = { read: {}, edit: {}, cy_escalate: {}, cy_new_run: {}, cy_ask: {} };
+    await sessionHooks.get('context')({ agent: 'alpha-trion', sessionID: 'ext-child', tools: childTools, system: [] });
+    assert.equal(childTools.cy_escalate, undefined);
+    assert.equal(childTools.cy_new_run, undefined);
+    assert.equal(childTools.cy_ask, undefined);
+
+    await toolHooks.get('execute.before')({
+      id: 'tc-ext-edit', tool: 'edit', agent: 'alpha-trion', sessionID: 'ext-child',
+      input: { path: outsideTarget, oldString: 'hello', newString: 'world' },
+    });
+    const evalEvent = {
+      sessionID: 'ext-child', agent: 'alpha-trion', action: 'edit',
+      resources: [outsideTarget], source: { id: 'tc-ext-edit' }, effect: 'ask', metadata: {},
+    };
+    await ctx._evalPerm(evalEvent);
+    assert.equal(evalEvent.effect, 'allow');
+    assert.equal(approvals.at(-1).action, 'edit');
+    rmSync(outsideTarget, { force: true });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('OpenCode cy_ask denial calls grant_deny, cy_cancel stops run, and prima is exempt from circuit breaker', async () => {
+  const project = mkdtempSync(path.join(tmpdir(), 'cybertron-v6-deny-runtime-'));
+  try {
+    mkdirSync(path.join(project, 'src'), { recursive: true });
+    writeFileSync(path.join(project, 'src', 'app.py'), 'X = 1\n');
+    let denyAsk = true;
+    const storage = new Map();
+    const tools = new Map();
+    const toolHooks = new Map();
+    const sessionHooks = new Map();
+    const ctx = {
+      location: { project: { canonical: project } },
+      tool: {
+        registry: { edit: editor => {} },
+        hook: (name, fn) => toolHooks.set(name, fn),
+      },
+      permission: {
+        assert: async ({ action }) => {
+          if (action === 'cy_ask_decision' && denyAsk) throw new Error('user denied permission');
+        },
+      },
+      session: {
+        hook: (name, fn) => sessionHooks.set(name, fn),
+        get: async ({ sessionID }) => ({ id: sessionID, agent: sessionID.startsWith('plan') ? 'thirteenth' : 'prima', parentID: sessionID.startsWith('plan') ? 'parent-deny' : null }),
+        wait: async () => {},
+        update: async () => {},
+      },
+      storage: {
+        get: async key => storage.get(key),
+        set: async (key, value) => storage.set(key, value),
+        remove: async key => storage.delete(key),
+      },
+    };
+    const plugin = (await import('../cybertron/v6_plugin/cybertron.js')).default;
+    await plugin.setup({
+      ...ctx,
+      tool: {
+        ...ctx.tool,
+        transform: fn => fn({ add: t => tools.set(t.name, t), update: () => {} }),
+      },
+    });
+    const plan = JSON.parse((await tools.get('cy_plan').execute({
+      node: {
+        node_id: 'deps', kind: 'task', capability: 'build.config', role: 'nexus-prime',
+        objective: 'Add dep', write_scope: ['package.json'], requires: ['pkg.install'],
+      },
+      objective: 'Test deny cleanup',
+    }, { agent: 'thirteenth', sessionID: 'plan-deny' })).content);
+    await storage.set('run/parent-deny', plan.run_id);
+
+    await tools.get('cy_escalate').execute({
+      run_id: plan.run_id, node_id: 'deps', kind: 'pkg.install', reason: 'install zod',
+    }, { agent: 'prima', sessionID: 'parent-deny' });
+
+    await assert.rejects(
+      tools.get('cy_ask').execute({ question: 'Approve install?' }, { agent: 'prima', sessionID: 'parent-deny' }),
+      /denied/,
+    );
+    const afterDeny = JSON.parse((await tools.get('cy_state').execute({}, { agent: 'prima', sessionID: 'parent-deny' })).content);
+    assert.ok(afterDeny.denied_nodes?.deps);
+    assert.deepEqual(afterDeny.ready_nodes, []);
+
+    // Even after 5 prima errors, circuit breaker does not brick prima session.
+    for (let i = 0; i < 5; i++) {
+      await assert.rejects(toolHooks.get('execute.before')({
+        tool: 'bash', agent: 'prima', sessionID: 'parent-deny', callID: `err-${i}`, input: { command: 'echo x' },
+      }));
+    }
+    await tools.get('cy_cancel').execute({ run_id: plan.run_id, reason: 'clean stop' }, { agent: 'prima', sessionID: 'parent-deny' });
+    const cancelled = JSON.parse((await tools.get('cy_state').execute({}, { agent: 'prima', sessionID: 'parent-deny' })).content);
+    assert.equal(cancelled.status, 'cancelled');
+
+    const primaTools = { cy_delete: {}, cy_verify: {}, subagent: {} };
+    await sessionHooks.get('context')({ agent: 'prima', sessionID: 'parent-deny', model: { providerID: 'x', id: 'y' }, tools: primaTools, system: [] });
+    assert.equal(primaTools.cy_delete, undefined);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

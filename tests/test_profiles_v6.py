@@ -170,7 +170,7 @@ class ProfilesV6Tests(unittest.TestCase):
                     bridge.plan(nodes, "ses-no-tests", objective="Run tests",
                                 planned_verification=True, host="dsh")
             self.assertTrue(any(item["code"] == "check.tests_missing"
-                                 for item in caught.exception.findings))
+                                for item in caught.exception.findings))
 
     def test_doc_only_and_ignored_dir_python_files_do_not_detect_python(self):
         with tempfile.TemporaryDirectory(prefix="cybertron-m2-test-") as directory:

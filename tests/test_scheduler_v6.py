@@ -40,6 +40,37 @@ class SchedulerV6Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             affected_subgraph(graph, "missing")
 
+    def test_danger_full_access_empty_scope_tasks_serialize(self):
+        graph = PlanGraph([
+            doc("t1"),
+            doc("t2"),
+            PlanNode("rev", "review", "review.l1", "micronus-prime", "Review"),
+        ], access_mode="danger-full-access")
+        self.assertEqual([n.node_id for n in dispatchable(graph, (), max_writers=4)], ["t1", "rev"])
+        self.assertEqual([n.node_id for n in dispatchable(graph, ("t1",), max_writers=4)], ["rev"])
+
+    def test_external_scope_only_counts_as_writer_and_serializes_on_overlap(self):
+        ext_a1 = PlanNode("ea1", "task", "doc.write", "alpha-trion", "Write external A1",
+                          external_scope=("/tmp/shared/out.txt",))
+        ext_a2 = PlanNode("ea2", "task", "doc.write", "alpha-trion", "Write external A2",
+                          external_scope=("/tmp/shared/out.txt",))
+        ext_b = PlanNode("eb", "task", "doc.write", "alpha-trion", "Write external B",
+                         external_scope=("/tmp/other/out.txt",))
+        graph = PlanGraph([ext_a1, ext_a2, ext_b])
+        self.assertEqual([n.node_id for n in dispatchable(graph, (), max_writers=1)], ["ea1"])
+        self.assertEqual([n.node_id for n in dispatchable(graph, (), max_writers=2)], ["ea1", "eb"])
+        self.assertEqual(dispatchable(graph, ("ea1",), max_writers=2), [ext_b])
+
+    def test_scope_overlap_normalization_glob_and_case_sensitivity(self):
+        self.assertTrue(scopes_overlap(("./src/a.py",), ("src/a.py",)))
+        self.assertTrue(scopes_overlap(("src/dir/",), ("src/dir/file.py",)))
+        self.assertTrue(scopes_overlap(("src/dir/",), ("src/dir",)))
+        self.assertTrue(scopes_overlap(("src/**/a.py",), ("src/a.py",)))
+        self.assertTrue(scopes_overlap(("src/**/a.py",), ("src/sub/a.py",)))
+        self.assertFalse(scopes_overlap(("src/**/a.py",), ("src/other/b.py",)))
+        self.assertTrue(scopes_overlap(("Src/A.py",), ("src/a.py",), case_insensitive=True))
+        self.assertFalse(scopes_overlap(("Src/A.py",), ("src/a.py",), case_insensitive=False))
+
 
 if __name__ == "__main__":
     unittest.main()

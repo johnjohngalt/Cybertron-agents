@@ -108,3 +108,39 @@ class Fence(unittest.TestCase):
             receipt = result["receipts"][0]
             self.assertEqual(receipt["outcome"], "timeout", receipt["output"])
             self.assertEqual(receipt["exit"], 124)
+
+    def test_flat_1d_argv_and_expanded_solus_commands(self):
+        self.assertEqual(
+            allowed_commands("solus-prime", ["python3", "-m", "unittest", "discover"]),
+            [["python3", "-m", "unittest", "discover"]],
+        )
+        self.assertEqual(
+            allowed_commands("solus-prime", [["python3", "-m", "py_compile", "src/app.py"]]),
+            [["python3", "-m", "py_compile", "src/app.py"]],
+        )
+        with self.assertRaisesRegex(ShellRejected, "allowed prefixes:"):
+            allowed_commands("solus-prime", [["ls", "-la"]])
+
+    @unittest.skipUnless(sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file(),
+                         "requires macOS sandbox-exec")
+    @unittest.skipIf(os.environ.get("CYBERTRON_SANDBOX") == "1", "nested sandbox-exec is unsupported")
+    def test_project_internal_absolute_cwd_is_normalized_and_outside_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / "project"
+            sub = project / "tests"
+            outside = root / "outside"
+            sub.mkdir(parents=True)
+            outside.mkdir()
+            (sub / "test_ok.py").write_text(
+                "import unittest\nclass Ok(unittest.TestCase):\n"
+                "    def test_pass(self): self.assertEqual(1, 1)\n",
+                encoding="utf-8",
+            )
+            result = run_fenced_shell(
+                project, "alchemist", ["python3", "-m", "unittest", "discover"], cwd=str(sub)
+            )
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual(result["cwd"], "tests")
+            with self.assertRaisesRegex(ShellRejected, "project-relative"):
+                run_fenced_shell(project, "alchemist", [["python3", "-m", "unittest"]], cwd=str(outside))

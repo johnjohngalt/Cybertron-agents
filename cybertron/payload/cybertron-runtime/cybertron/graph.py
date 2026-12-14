@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import posixpath
 import re
 from fnmatch import fnmatchcase
 from dataclasses import dataclass, field
@@ -33,6 +34,15 @@ CAPABILITY_CATALOG: Mapping[str, Mapping[str, Tuple[str, ...]]] = MappingProxyTy
     capability: MappingProxyType({role.agent_id: role.write_roots})
     for role in PRIME_ROLES.values() for capability in role.capabilities
 })
+
+
+def _hard_denied_scope(scope: str) -> bool:
+    slashed = scope.replace("\\", "/")
+    stripped = slashed
+    while stripped.startswith("./"):
+        stripped = stripped[2:]
+    norm = posixpath.normpath(slashed) if slashed else slashed
+    return hard_denied(scope) or hard_denied(stripped) or hard_denied(norm)
 
 
 def _scope_allowed(scope: str, roots: Tuple[str, ...]) -> bool:
@@ -137,7 +147,8 @@ class PlanGraph:
                  access_mode: str = DEFAULT_ACCESS_MODE,
                  intent: Intent | None = None, planned_verification: bool = False,
                  adaptive_verification: bool = False,
-                 extra_write_roots: Mapping[str, Iterable[str]] | None = None):
+                 extra_write_roots: Mapping[str, Iterable[str]] | None = None,
+                 allow_code_test_combined: bool = False):
         assert_catalog()
         self.access_mode = normalize_access_mode(access_mode)
         items = list(nodes)
@@ -156,6 +167,7 @@ class PlanGraph:
         self.intent = intent
         self.planned_verification = planned_verification
         self.adaptive_verification = adaptive_verification
+        self.allow_code_test_combined = bool(allow_code_test_combined)
         self.extra_write_roots: Dict[str, Tuple[str, ...]] = {}
         if extra_write_roots:
             for role_id, roots in extra_write_roots.items():
@@ -253,16 +265,23 @@ class PlanGraph:
             if node.external_scope:
                 raise GraphRejected("danger-full-access declares outside paths in write_scope; "
                                     "external_scope is only for workspace-write")
-            if any(hard_denied(scope) for scope in node.write_scope):
+            if any(_hard_denied_scope(scope) for scope in node.write_scope):
                 raise GraphRejected("write_scope targets generated config, VCS, or run state")
             return
         if any(is_external_scope(scope) for scope in node.write_scope):
             raise GraphRejected("workspace-write access mode cannot write outside the project; "
                                 "declare outside paths in external_scope or use "
                                 "access_mode=danger-full-access only after the user authorizes it")
-        if not all(_scope_allowed(scope, (*roots, *self.extra_write_roots.get(node.role, ()))) for scope in node.write_scope):
+        allowed_roots = (*roots, *self.extra_write_roots.get(node.role, ()))
+        if self.allow_code_test_combined and node.role == "solus-prime":
+            allowed_roots = (
+                *allowed_roots,
+                *PRIME_ROLES["alchemist"].write_roots,
+                *self.extra_write_roots.get("alchemist", ()),
+            )
+        if not all(_scope_allowed(scope, allowed_roots) for scope in node.write_scope):
             raise GraphRejected("write_scope exceeds role limit or hard denial")
-        if node.role == "solus-prime":
+        if node.role == "solus-prime" and not self.allow_code_test_combined:
             test_roots = (*PRIME_ROLES["alchemist"].write_roots, *self.extra_write_roots.get("alchemist", ()))
             if any(_scope_allowed(scope, test_roots) for scope in node.write_scope):
                 raise GraphRejected("implementation role cannot write test scopes")
@@ -304,6 +323,8 @@ class PlanGraph:
             payload["adaptive_verification"] = True
         if self.extra_write_roots:
             payload["extra_write_roots"] = {role: list(roots) for role, roots in self.extra_write_roots.items()}
+        if self.allow_code_test_combined:
+            payload["allow_code_test_combined"] = True
         return payload
 
     @classmethod
@@ -320,6 +341,7 @@ class PlanGraph:
                        planned_verification=data.get("planned_verification", False),
                        adaptive_verification=data.get("adaptive_verification", False),
                        extra_write_roots=data.get("extra_write_roots"),
+                       allow_code_test_combined=bool(data.get("allow_code_test_combined", False)),
                        intent=(Intent.from_dict(data["intent"])
                                if data.get("intent") is not None else None))
         except (KeyError, TypeError, ValueError) as exc:
@@ -454,7 +476,8 @@ class PlanGraph:
                       complete=complete, access_mode=self.access_mode,
                       intent=self.intent, planned_verification=planned_verification,
                       adaptive_verification=self.adaptive_verification,
-                      extra_write_roots=self.extra_write_roots)
+                      extra_write_roots=self.extra_write_roots,
+                      allow_code_test_combined=self.allow_code_test_combined)
         except (GraphRejected, KeyError, TypeError, ValueError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc, GraphRejected) else "invalid operation payload"
             self.events.append({"type": "plan.op.rejected", "op_id": op_id, "reason": reason})
