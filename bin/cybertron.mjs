@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   applyInstall,
+  configHome,
   ensureConfig,
   listMarkdown,
   planInstall,
@@ -97,8 +97,7 @@ function otherInstallBase(globalInstall) {
   if (globalInstall) {
     return path.join(process.env.CYBERTRON_PROJECT_CWD || process.cwd(), '.opencode');
   }
-  const configHome = process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || os.homedir(), '.config');
-  return path.join(configHome, 'opencode');
+  return path.join(configHome(), 'opencode');
 }
 
 const MARKS = { new: '+', update: '~', same: '=' };
