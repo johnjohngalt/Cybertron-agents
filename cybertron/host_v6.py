@@ -42,7 +42,7 @@ from .milestones import (MilestoneError, attach_stage_run, create_milestone,
                          sync_milestone)
 from .project_config import (ProjectConfig, ProjectConfigError, effective_write_roots,
                              load_project_config, project_extra_write_roots)
-from .toolgate import infer as infer_grants
+from .toolgate import infer as infer_grants, python_pip_package
 from .learning import (TemplateRejected, distill_template, instantiate, is_request_class,
                        list_templates, load_template, request_class_of, save_template)
 from .metrics import MetricsError, collect, render_panel, run_metrics, summarize, template_summary
@@ -951,13 +951,18 @@ class V6HostBridge:
             }
             if kind == "pkg.install":
                 try:
-                    parts = [tok for tok in shlex.split(command) if not tok.startswith("-")]
+                    raw = shlex.split(command)
                 except ValueError:
-                    parts = []
+                    raw = []
+                parts = [tok for tok in raw if not tok.startswith("-")]
                 if len(parts) >= 3 and parts[1].lower() in {"install", "i", "add"}:
                     scope["package"] = parts[2]
                 elif len(parts) >= 2 and parts[0].lower() == "go" and parts[1].lower() in {"get", "install"} and len(parts) >= 3:
                     scope["package"] = parts[2]
+                else:
+                    package = python_pip_package(raw)
+                    if package:
+                        scope["package"] = package
             return scope
         return {"tool": tool}
 

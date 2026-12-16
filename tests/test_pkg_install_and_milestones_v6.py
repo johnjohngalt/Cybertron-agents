@@ -62,6 +62,49 @@ class PkgInstallTests(unittest.TestCase):
             again = bridge.gate_tool(state["run_id"], "deps", "shell", {"command": "npm install zod"})
             self.assertEqual(again["action"], "needs_grant")
 
+    def test_python_module_pip_install_needs_a_scoped_pkg_grant(self):
+        command = "python3 -m pip install requests"
+        self.assertEqual(infer("shell", {"command": command}, Path(".")), ["pkg.install"])
+        self.assertEqual(infer("shell", {"command": "python -m pip list"}, Path(".")), [])
+        scope = V6HostBridge._gate_scope("pkg.install", "shell", {"command": command}, Path("."))
+        self.assertEqual(scope["package"], "requests")
+        prefixed = V6HostBridge._gate_scope(
+            "pkg.install", "shell", {"command": "python -X utf8 -m pip install requests"}, Path("."))
+        self.assertEqual(prefixed["package"], "requests")
+        self.assertEqual(
+            V6HostBridge._gate_scope("pkg.install", "shell", {"command": "pip install requests"}, Path("."))["package"],
+            "requests")
+        self.assertEqual(
+            V6HostBridge._gate_scope("pkg.install", "shell", {"command": "npm install zod"}, Path("."))["package"],
+            "zod")
+        self.assertEqual(
+            V6HostBridge._gate_scope("pkg.install", "shell", {"command": "go get example.com/x"}, Path("."))["package"],
+            "example.com/x")
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            (project / ".cybertron").mkdir(parents=True, exist_ok=True)
+            (project / ".cybertron" / "project.json").write_text(
+                '{"governance_mode": "strict"}', encoding="utf-8")
+            bridge = V6HostBridge(project)
+            state = bridge.plan({
+                "node_id": "deps", "kind": "task", "capability": "build.config", "role": "nexus-prime",
+                "objective": "Install requests", "write_scope": ["requirements.txt"],
+                "acceptance": ["dependency declared"], "verifiers": ["scope_guard"],
+            }, "ses-py-pip", objective="Install requests")
+            blocked = bridge.gate_tool(state["run_id"], "deps", "shell", {"command": command})
+            self.assertEqual(blocked["action"], "needs_grant")
+            self.assertEqual(blocked["kinds"], ["pkg.install"])
+            listed = bridge.gate_tool(state["run_id"], "deps", "shell", {"command": "python3 -m pip list"})
+            self.assertEqual(listed["action"], "allow")
+            request = bridge.grant_request(
+                state["run_id"], "deps", "pkg.install", scope={"package": "requests"}, mode="once")
+            bridge.grant_approve(state["run_id"], request["request_id"])
+            allowed = bridge.gate_tool(state["run_id"], "deps", "shell", {"command": command})
+            self.assertEqual(allowed["action"], "allow")
+            other = bridge.gate_tool(
+                state["run_id"], "deps", "shell", {"command": "python3 -m pip install flask"})
+            self.assertEqual(other["action"], "needs_grant")
+
 
 class MilestoneTests(unittest.TestCase):
     def test_vector_checkpoint_capability_is_registered(self):

@@ -223,6 +223,32 @@ function splitSegments(command) {
   return segments;
 }
 
+const PYTHON_EXE_RE = /^(?:py|python\d*(?:\.\d+)?)$/
+const PYTHON_VALUE_FLAGS = new Set(['-X', '-W', '-c'])
+
+function isPythonInterpreter(exe) {
+  return PYTHON_EXE_RE.test(exe)
+}
+
+function pythonPipInstall(rest) {
+  let pos = 0
+  while (pos < rest.length) {
+    const tok = rest[pos]
+    if (tok === '-m') {
+      if ((rest[pos + 1] || '').toLowerCase() !== 'pip') return false
+      const subs = []
+      for (let i = pos + 2; i < rest.length; i += 1) {
+        if (!rest[i].startsWith('-')) subs.push(rest[i].toLowerCase())
+      }
+      return subs.length > 0 && subs[0] === 'install'
+    }
+    if (!tok.startsWith('-')) return false
+    const flag = tok.split('=')[0]
+    pos += PYTHON_VALUE_FLAGS.has(flag) && !tok.includes('=') ? 2 : 1
+  }
+  return false
+}
+
 function inferSegment(tokens) {
   let idx = 0;
   while (idx < tokens.length && (ENV_ASSIGN_RE.test(tokens[idx]) || tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'sudo')) {
@@ -282,6 +308,8 @@ function inferSegment(tokens) {
     kinds.push('deploy');
   } else if (exe === 'curl' || exe === 'wget') {
     kinds.push('network.read');
+  } else if (isPythonInterpreter(exe) && pythonPipInstall(rest)) {
+    kinds.push('pkg.install');
   } else if (Object.hasOwn(PKG_WRITE_SUBCOMMANDS, exe)) {
     const subs = rest.filter(tok => !tok.startsWith('-')).map(tok => tok.toLowerCase());
     if (exe === 'yarn' && subs.length === 0) kinds.push('pkg.install');

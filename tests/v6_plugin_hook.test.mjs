@@ -128,6 +128,11 @@ test('JS grant inference, dangerous commands, and direct light permission rules 
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'git -C repo push origin main' }), ['vcs.push']);
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'git -c user.name=x reset --hard' }), ['vcs.write']);
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'make flash' }), ['device']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'pip install requests' }), ['pkg.install']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'python3 -m pip install requests' }), ['pkg.install']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'python -X utf8 -m pip install x' }), ['pkg.install']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'python -m pip list' }), []);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'python script.py' }), []);
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'grep -r "ssh" docs/' }), []);
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'rg "git push" README.md' }), []);
   assert.equal(isDangerousCommand('rm -rf /'), true);

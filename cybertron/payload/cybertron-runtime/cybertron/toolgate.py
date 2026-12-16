@@ -37,6 +37,13 @@ _PKG_WRITE_SUBCOMMANDS = {
 _SHELL_SEPARATORS = {";", "&&", "||", "|", "\n", "&"}
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
 _COMMAND_SUFFIXES = (".exe", ".cmd", ".bat")
+_PYTHON_EXE_RE = re.compile(r"^(?:py|python\d*(?:\.\d+)?)$")
+_PYTHON_VALUE_FLAGS = frozenset({"-X", "-W", "-c"})
+
+
+def _is_python_interpreter(exe: str) -> bool:
+    """True for python, python3, py, and versioned names such as python3.13."""
+    return _PYTHON_EXE_RE.fullmatch(exe) is not None
 
 
 def _executable_name(token: str) -> str:
@@ -69,10 +76,60 @@ def _split_segments(command: str) -> list[list[str]] | None:
     return segments
 
 
-def _infer_segment(tokens: list[str]) -> list[str]:
+def _skip_wrappers(tokens: list[str]) -> int:
     idx = 0
     while idx < len(tokens) and (_ENV_ASSIGN_RE.match(tokens[idx]) or tokens[idx] in {"env", "command", "sudo"}):
         idx += 1
+    return idx
+
+
+def _python_pip_tail(rest: list[str]) -> list[str] | None:
+    """Tokens after ``pip`` when ``rest`` is ``[-X utf8] -m pip ...``."""
+    pos = 0
+    while pos < len(rest):
+        tok = rest[pos]
+        if tok == "-m":
+            if pos + 1 >= len(rest) or rest[pos + 1].lower() != "pip":
+                return None
+            return rest[pos + 2:]
+        if not tok.startswith("-"):
+            return None
+        flag = tok.split("=", 1)[0]
+        pos += 2 if flag in _PYTHON_VALUE_FLAGS and "=" not in tok else 1
+    return None
+
+
+def _python_pip_install(rest: list[str]) -> bool:
+    tail = _python_pip_tail(rest)
+    if tail is None:
+        return False
+    subs = [tok.lower() for tok in tail if not tok.startswith("-")]
+    return bool(subs) and subs[0] == "install"
+
+
+def python_pip_package(tokens: list[str]) -> str | None:
+    """Package argument of ``python -m pip install <package>``, if that is the command."""
+    idx = _skip_wrappers(tokens)
+    if idx >= len(tokens) or not _is_python_interpreter(_executable_name(tokens[idx])):
+        return None
+    tail = _python_pip_tail(tokens[idx + 1:])
+    if tail is None:
+        return None
+    pos = 0
+    while pos < len(tail) and tail[pos].startswith("-"):
+        pos += 1
+    if pos >= len(tail) or tail[pos].lower() != "install":
+        return None
+    pos += 1
+    while pos < len(tail) and tail[pos].startswith("-"):
+        pos += 1
+    if pos < len(tail):
+        return tail[pos]
+    return None
+
+
+def _infer_segment(tokens: list[str]) -> list[str]:
+    idx = _skip_wrappers(tokens)
     if idx >= len(tokens):
         return []
     args = tokens[idx:]
@@ -122,6 +179,8 @@ def _infer_segment(tokens: list[str]) -> list[str]:
         kinds.append("deploy")
     elif exe in {"curl", "wget"}:
         kinds.append("network.read")
+    elif _is_python_interpreter(exe) and _python_pip_install(rest):
+        kinds.append("pkg.install")
     elif exe in _PKG_WRITE_SUBCOMMANDS:
         subs = [tok.lower() for tok in rest if not tok.startswith("-")]
         if exe == "yarn" and not subs:
