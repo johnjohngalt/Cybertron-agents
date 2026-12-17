@@ -137,6 +137,17 @@ test('JS grant inference, dangerous commands, and direct light permission rules 
   assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'rg "git push" README.md' }), []);
   assert.equal(isDangerousCommand('rm -rf /'), true);
   assert.equal(isDangerousCommand('git -c user.name=x reset --hard'), true);
+  assert.equal(isDangerousCommand("bash -c 'rm -rf build'"), true);
+  assert.equal(isDangerousCommand("sh -c 'rm -fr src'"), true);
+  assert.equal(isDangerousCommand('/bin/rm -rf build'), true);
+  assert.equal(isDangerousCommand('sudo rm -rf build'), true);
+  assert.equal(isDangerousCommand('rm -r -f build'), true);
+  assert.equal(isDangerousCommand('rm file.txt'), false);
+  assert.equal(isDangerousCommand("bash -c 'echo hi'"), false);
+  assert.equal(isDangerousCommand("sh -c 'ls'"), false);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: "bash -c 'pip install requests'" }), ['pkg.install']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: 'python3 -mpip install requests' }), ['pkg.install']);
+  assert.deepEqual(inferGrantKinds('/repo', 'shell', { command: "sh -c 'ls'" }), []);
   assert.equal(isProtectedPath('.git/config', false), true);
   assert.equal(isProtectedPath('.GIT/config', false), false);
   assert.equal(isProtectedPath('.GIT/config', true), true);

@@ -119,7 +119,7 @@ test('plugin registers native hooks and rejects invalid dispatch visibly', async
   await assert.rejects(shell({ tool: 'shell', agent: 'vector-prime', sessionID: 'bound-shell-child',
     input: { command: 'git push' } }), /not allow-listed/);
   await assert.rejects(shell({ tool: 'shell', agent: 'vector-prime', sessionID: 'bound-shell-child',
-    input: { command: "sh -c 'rm -rf /'" } }), /not allow-listed/);
+    input: { command: "sh -c 'rm -rf /'" } }), /dangerous command/);
   await assert.rejects(shell({ tool: 'shell', agent: 'micronus-prime', sessionID: 'bound-shell-child-2',
     input: { command: 'make all' } }), /not allow-listed/);
   await shell({ tool: 'shell', agent: 'nexus-prime', sessionID: 'bound-shell-child-2',
@@ -749,6 +749,44 @@ test('light mode allows direct workspace roles while enforcing hard redlines and
       tool: 'shell', agent: 'vector-prime', sessionID: 'direct-grant-reset',
       input: { command: 'git -c user.name=x reset --hard' },
     }), /dangerous command/);
+    const wrapped = [
+      ["direct-wrap-sh-pip", "sh -c 'pip install requests'", /pkg\.install requires human approval/],
+      ["direct-wrap-bash-pip", "bash -c 'pip install requests'", /pkg\.install requires human approval/],
+      ["direct-wrap-bash-npm", "bash -lc 'npm install lodash'", /pkg\.install requires human approval/],
+      ["direct-wrap-sh-push", "sh -c 'git push origin main'", /vcs\.push requires human approval/],
+      ["direct-wrap-make", "bash -c 'make flash'", /device requires human approval/],
+      ["direct-wrap-zsh-push", "zsh -c 'git push origin main'", /vcs\.push requires human approval/],
+      ["direct-wrap-eval", "eval 'pip install requests'", /pkg\.install requires human approval/],
+      ["direct-wrap-cmd", "cmd /c pip install requests", /pkg\.install requires human approval/],
+      ["direct-wrap-ps", "powershell -Command pip install requests", /pkg\.install requires human approval/],
+      ["direct-wrap-timeout", "timeout 5 pip install x", /pkg\.install requires human approval/],
+      ["direct-wrap-nice", "nice pip install x", /pkg\.install requires human approval/],
+      ["direct-wrap-nohup", "nohup pip install x", /pkg\.install requires human approval/],
+      ["direct-wrap-env", "env -i pip install x", /pkg\.install requires human approval/],
+      ["direct-wrap-sudo-u", "sudo -u root pip install x", /pkg\.install requires human approval/],
+      ["direct-wrap-mpip", "python3 -mpip install requests", /pkg\.install requires human approval/],
+      ["direct-wrap-main", "python -m pip.__main__ install requests", /pkg\.install requires human approval/],
+      ["direct-wrap-py3", "py -3 -mpip install requests", /pkg\.install requires human approval/],
+      ["direct-wrap-rm-bash", "bash -c 'rm -rf build'", /dangerous command/],
+      ["direct-wrap-rm-sh", "sh -c 'rm -fr src'", /dangerous command/],
+      ["direct-wrap-rm-path", "/bin/rm -rf build", /dangerous command/],
+      ["direct-wrap-rm-sudo", "sudo rm -rf build", /dangerous command/],
+      ["direct-wrap-rm-split", "rm -r -f build", /dangerous command/],
+    ];
+    for (const [sessionID, command, pattern] of wrapped) {
+      await assert.rejects(toolHooks.get('execute.before')({
+        tool: 'shell', agent: 'solus-prime', sessionID,
+        input: { command },
+      }), pattern);
+    }
+    await toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'solus-prime', sessionID: 'direct-wrap-echo',
+      input: { command: "bash -c 'echo hi'" },
+    });
+    await toolHooks.get('execute.before')({
+      tool: 'shell', agent: 'solus-prime', sessionID: 'direct-wrap-ls',
+      input: { command: "sh -c 'ls'" },
+    });
     await toolHooks.get('execute.before')({
       tool: 'shell', agent: 'solus-prime', sessionID: 'direct-harmless',
       input: { command: 'grep -r "ssh" docs/' },

@@ -3841,6 +3841,16 @@
         },
         {
           "action": "shell",
+          "resource": "python -m pip install *",
+          "effect": "ask"
+        },
+        {
+          "action": "shell",
+          "resource": "py -m pip install *",
+          "effect": "ask"
+        },
+        {
+          "action": "shell",
           "resource": "uv add *",
           "effect": "ask"
         },

@@ -311,39 +311,215 @@ function splitSegments(command) {
 
 const PYTHON_EXE_RE = /^(?:py|python\d*(?:\.\d+)?)$/;
 const PYTHON_VALUE_FLAGS = new Set(['-X', '-W', '-c']);
+const PIP_MODULES = new Set(['pip', 'pip.__main__']);
+const INLINE_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+const MAX_UNWRAP = 4;
+const DYNAMIC_RE = /[$`]|%[^%\s]+%/;
+const SUDO_VALUE_FLAGS = new Set(['-u', '-g', '-h', '-p', '-C', '-T', '-r', '-t', '-U', '-D', '-R', '--user', '--group', '--host', '--prompt', '--close-from', '--role', '--type', '--other-user', '--command-timeout', '--chdir']);
+const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']);
+const TIMEOUT_VALUE_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
+const UNSTATIC = Symbol('unstatic');
 
 function isPythonInterpreter(exe) {
   return PYTHON_EXE_RE.test(exe);
 }
 
-function pythonPipInstall(rest) {
+function isStaticText(text) {
+  return !DYNAMIC_RE.test(text);
+}
+
+function consumeValuedOptions(tokens, index, valueFlags) {
+  while (index < tokens.length) {
+    const tok = tokens[index];
+    if (tok === '--') return index + 1;
+    if (!tok.startsWith('-')) return index;
+    const flag = tok.split('=')[0];
+    index += valueFlags.has(flag) && !tok.includes('=') ? 2 : 1;
+  }
+  return index;
+}
+
+function skipOneWrapper(name, tokens, index) {
+  if (name === 'sudo') return consumeValuedOptions(tokens, index + 1, SUDO_VALUE_FLAGS);
+  if (name === 'env') {
+    let cursor = index + 1;
+    while (cursor < tokens.length) {
+      const tok = tokens[cursor];
+      if (tok === '--') return cursor + 1;
+      if (ENV_ASSIGN_RE.test(tok)) { cursor += 1; continue; }
+      if (tok.startsWith('-')) {
+        const flag = tok.split('=')[0];
+        cursor += ENV_VALUE_FLAGS.has(flag) && !tok.includes('=') ? 2 : 1;
+        continue;
+      }
+      return cursor;
+    }
+    return cursor;
+  }
+  if (name === 'command') {
+    let cursor = index + 1;
+    while (cursor < tokens.length && ['-p', '-v', '-V'].includes(tokens[cursor])) cursor += 1;
+    if (cursor < tokens.length && tokens[cursor] === '--') return cursor + 1;
+    return cursor;
+  }
+  if (name === 'timeout') {
+    let cursor = index + 1;
+    while (cursor < tokens.length) {
+      const tok = tokens[cursor];
+      if (tok === '--') { cursor += 1; break; }
+      if (tok.startsWith('-')) {
+        const flag = tok.split('=')[0];
+        cursor += TIMEOUT_VALUE_FLAGS.has(flag) && !tok.includes('=') ? 2 : 1;
+        continue;
+      }
+      cursor += 1;
+      break;
+    }
+    return cursor;
+  }
+  if (name === 'nice') {
+    const cursor = index + 1;
+    if (cursor >= tokens.length) return cursor;
+    const tok = tokens[cursor];
+    if (tok === '-n' || tok === '--adjustment') return cursor + 2;
+    if (tok.startsWith('--adjustment=')) return cursor + 1;
+    if (/^-\d+$/.test(tok)) return cursor + 1;
+    return cursor;
+  }
+  if (name === 'nohup') {
+    const cursor = index + 1;
+    if (cursor < tokens.length && tokens[cursor] === '--') return cursor + 1;
+    return cursor;
+  }
+  if (name === 'time') {
+    const cursor = index + 1;
+    if (cursor < tokens.length && (tokens[cursor] === '-p' || tokens[cursor] === '--portability')) return cursor + 1;
+    return cursor;
+  }
+  if (name === 'exec') {
+    let cursor = index + 1;
+    while (cursor < tokens.length) {
+      const tok = tokens[cursor];
+      if (tok === '--') return cursor + 1;
+      if (tok === '-a' || tok === '--argv0') { cursor += 2; continue; }
+      if (tok.startsWith('-') && !tok.startsWith('--')) { cursor += 1; continue; }
+      return cursor;
+    }
+    return cursor;
+  }
+  return null;
+}
+
+function commandStart(tokens) {
+  let index = 0;
+  while (index < tokens.length) {
+    if (ENV_ASSIGN_RE.test(tokens[index])) { index += 1; continue; }
+    const nxt = skipOneWrapper(commandName(tokens[index]), tokens, index);
+    if (nxt == null || nxt <= index) return index;
+    index = nxt;
+  }
+  return index;
+}
+
+function joinedStatic(tokens) {
+  if (!tokens.length) return null;
+  const text = tokens.length === 1 ? tokens[0] : tokens.join(' ');
+  return isStaticText(text) ? text : UNSTATIC;
+}
+
+function inlineShellScript(rest) {
   let pos = 0;
   while (pos < rest.length) {
     const tok = rest[pos];
-    if (tok === '-m') {
-      if ((rest[pos + 1] || '').toLowerCase() !== 'pip') return false;
-      const subs = [];
-      for (let i = pos + 2; i < rest.length; i += 1) {
-        if (!rest[i].startsWith('-')) subs.push(rest[i].toLowerCase());
-      }
-      return subs.length > 0 && subs[0] === 'install';
+    if (tok === '--') return null;
+    if (tok.startsWith('-') && !tok.startsWith('--') && tok.slice(1).includes('c')) {
+      if (pos + 1 >= rest.length) return null;
+      return isStaticText(rest[pos + 1]) ? rest[pos + 1] : UNSTATIC;
     }
-    if (!tok.startsWith('-')) return false;
+    if (tok.startsWith('-')) { pos += 1; continue; }
+    return null;
+  }
+  return null;
+}
+
+function switchScript(rest, flags) {
+  for (let index = 0; index < rest.length; index += 1) {
+    if (flags.has(rest[index].toLowerCase())) return joinedStatic(rest.slice(index + 1));
+  }
+  return null;
+}
+
+function powershellScript(rest) {
+  const encoded = new Set(['-e', '-enc', '-encodedcommand', '/e', '/encodedcommand']);
+  const commandFlags = new Set(['-c', '-command', '/c', '/command']);
+  for (let index = 0; index < rest.length; index += 1) {
+    const tok = rest[index];
+    const flag = tok.toLowerCase().split('=')[0];
+    if (encoded.has(flag)) return UNSTATIC;
+    if (commandFlags.has(flag)) {
+      if (tok.includes('=')) {
+        const text = tok.split('=').slice(1).join('=');
+        if (!text || !isStaticText(text)) return UNSTATIC;
+        return text;
+      }
+      return joinedStatic(rest.slice(index + 1));
+    }
+  }
+  return null;
+}
+
+function innerScript(exe, rest) {
+  if (INLINE_SHELLS.has(exe)) return inlineShellScript(rest);
+  if (exe === 'eval') return joinedStatic(rest);
+  if (exe === 'cmd') return switchScript(rest, new Set(['/c', '/k', '-c', '-k']));
+  if (exe === 'powershell' || exe === 'pwsh') return powershellScript(rest);
+  return null;
+}
+
+function moduleAfterM(tok, rest, pos) {
+  if (tok === '-m') {
+    if (pos + 1 >= rest.length) return null;
+    return { name: rest[pos + 1], next: pos + 2 };
+  }
+  if (tok.startsWith('-m') && !tok.startsWith('--') && tok.length > 2) {
+    return { name: tok.slice(2), next: pos + 1 };
+  }
+  return null;
+}
+
+function pythonPipTail(rest) {
+  let pos = 0;
+  while (pos < rest.length) {
+    const tok = rest[pos];
+    const module = moduleAfterM(tok, rest, pos);
+    if (module) {
+      if (!PIP_MODULES.has(module.name.toLowerCase())) return null;
+      return rest.slice(module.next);
+    }
+    if (!tok.startsWith('-')) return null;
     const flag = tok.split('=')[0];
     pos += PYTHON_VALUE_FLAGS.has(flag) && !tok.includes('=') ? 2 : 1;
   }
-  return false;
+  return null;
 }
 
-function inferSegment(tokens) {
-  let idx = 0;
-  while (idx < tokens.length && (ENV_ASSIGN_RE.test(tokens[idx]) || tokens[idx] === 'env' || tokens[idx] === 'command' || tokens[idx] === 'sudo')) {
-    idx += 1;
-  }
+function pythonPipInstall(rest) {
+  const tail = pythonPipTail(rest);
+  if (!tail) return false;
+  const subs = tail.filter(tok => !tok.startsWith('-')).map(tok => tok.toLowerCase());
+  return subs.length > 0 && subs[0] === 'install';
+}
+
+function inferSegment(tokens, depth = 0) {
+  if (depth > MAX_UNWRAP) return [];
+  const idx = commandStart(tokens);
   if (idx >= tokens.length) return [];
   const args = tokens.slice(idx);
   const exe = commandName(args[0]);
   const rest = args.slice(1);
+  const inner = innerScript(exe, rest);
+  if (inner === UNSTATIC) return [];
+  if (typeof inner === 'string') return commandKinds(inner, depth + 1);
   const kinds = [];
   if (exe === 'git') {
     let pos = 0;
@@ -406,7 +582,8 @@ function inferSegment(tokens) {
   return kinds;
 }
 
-function commandKinds(command) {
+function commandKinds(command, depth = 0) {
+  if (depth > MAX_UNWRAP) return [];
   const segments = splitSegments(command);
   const found = [];
   if (!segments) {
@@ -414,7 +591,7 @@ function commandKinds(command) {
       if (pattern.test(command)) found.push(kind);
     }
   } else {
-    for (const segment of segments) found.push(...inferSegment(segment));
+    for (const segment of segments) found.push(...inferSegment(segment, depth));
   }
   return [...new Set(found)];
 }
@@ -478,12 +655,47 @@ const DANGEROUS_COMMAND_PATTERNS = [
   /\b(?:curl|wget)\b[^\n]*\|\s*(?:ba)?sh\b/i,
 ];
 
-export function isDangerousCommand(command) {
+function rmIsForcedRecursive(tokens) {
+  const idx = commandStart(tokens);
+  if (idx >= tokens.length || commandName(tokens[idx]) !== 'rm') return false;
+  let recursive = false;
+  let force = false;
+  for (let i = idx + 1; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok === '--') break;
+    if (tok.startsWith('--')) {
+      if (tok === '--recursive' || tok.startsWith('--recursive=')) recursive = true;
+      if (tok === '--force' || tok.startsWith('--force=')) force = true;
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      const letters = tok.slice(1);
+      if (letters.includes('r') || letters.includes('R')) recursive = true;
+      if (letters.includes('f')) force = true;
+      continue;
+    }
+    break;
+  }
+  return recursive && force;
+}
+
+export function isDangerousCommand(command, depth = 0) {
   if (typeof command !== 'string' || !command.trim()) return false;
   if (DANGEROUS_COMMAND_PATTERNS.some(pattern => pattern.test(command))) return true;
   // git -c/-C hides "git reset --hard" and "git push --force" from the raw regex.
-  return normalizedGitCommands(command).some(normalized =>
-    DANGEROUS_COMMAND_PATTERNS.some(pattern => pattern.test(normalized)));
+  if (normalizedGitCommands(command).some(normalized =>
+    DANGEROUS_COMMAND_PATTERNS.some(pattern => pattern.test(normalized)))) return true;
+  if (depth > MAX_UNWRAP) return false;
+  const segments = splitSegments(command);
+  if (!segments) return false;
+  for (const segment of segments) {
+    if (rmIsForcedRecursive(segment)) return true;
+    const idx = commandStart(segment);
+    if (idx >= segment.length) continue;
+    const inner = innerScript(commandName(segment[idx]), segment.slice(idx + 1));
+    if (typeof inner === 'string' && inner && isDangerousCommand(inner, depth + 1)) return true;
+  }
+  return false;
 }
 
 export function directLightPermissionRules({ role }) {

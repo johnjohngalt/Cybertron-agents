@@ -616,6 +616,8 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
             PermissionRule("shell", "pip install *", PermissionEffect.ASK),
             PermissionRule("shell", "pip3 install *", PermissionEffect.ASK),
             PermissionRule("shell", "python3 -m pip install *", PermissionEffect.ASK),
+            PermissionRule("shell", "python -m pip install *", PermissionEffect.ASK),
+            PermissionRule("shell", "py -m pip install *", PermissionEffect.ASK),
             PermissionRule("shell", "uv add *", PermissionEffect.ASK),
             PermissionRule("shell", "uv sync*", PermissionEffect.ASK),
             PermissionRule("shell", "npm install*", PermissionEffect.ASK),

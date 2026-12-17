@@ -348,6 +348,8 @@ export default {
         "pip install *",
         "pip3 install *",
         "python3 -m pip install *",
+        "python -m pip install *",
+        "py -m pip install *",
         "uv add *",
         "uv sync*",
         "npm install*",
