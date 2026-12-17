@@ -26,10 +26,11 @@ class ShellRejected(ValueError):
     pass
 
 
-_SYSTEM_BIN = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin")
+_SYSTEM_BIN = ("/opt/homebrew/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/bin", "/usr/bin", "/bin")
 _SYSTEM_READ = (
     "/usr/bin", "/bin", "/usr/lib", "/usr/share", "/System/Library", "/Library/Developer/CommandLineTools",
     "/Library/Frameworks/Python.framework", "/private/var/db/xcode_select_link", "/private/var/select",
+    "/Library/Preferences/com.apple.dt.Xcode.plist",
     "/private/etc/localtime", "/private/etc/passwd", "/private/etc/group",
 )
 _BUILD_DIRS = frozenset({"build", "dist", "target"})
@@ -41,19 +42,41 @@ _EXECUTION_OPTIONS = {
 
 
 def allowed_commands(role: str, commands: object) -> list[list[str]]:
+    if isinstance(commands, list) and commands and all(isinstance(arg, str) for arg in commands):
+        commands = [commands]
     if not isinstance(commands, list) or not 1 <= len(commands) <= 4:
         raise ShellRejected("cy_shell requires one to four argv commands")
     prefixes = FENCED_SHELL_COMMANDS.get(role, ())
+    allowed_text = ", ".join(" ".join(prefix) for prefix in prefixes) or "(none)"
     for argv in commands:
         if (not isinstance(argv, list) or not 1 <= len(argv) <= 32
                 or any(not isinstance(arg, str) or not arg or len(arg) > 1024
                        or any(ord(char) < 32 or ord(char) == 127 for char in arg) for arg in argv)):
             raise ShellRejected("each command must be an argv array of nonempty arguments")
         if not any(tuple(argv[:len(prefix)]) == prefix for prefix in prefixes):
-            raise ShellRejected("command is outside this role's cy_shell allow-list")
+            raise ShellRejected(
+                f"command is outside this role's cy_shell allow-list (allowed prefixes: {allowed_text})"
+            )
         if any(arg.split("=", 1)[0] in _EXECUTION_OPTIONS for arg in argv[1:]):
             raise ShellRejected("cy_shell accepts build and check arguments only")
     return commands
+
+
+def _normalize_cwd(project: Path, cwd: object) -> str:
+    """Normalize project-internal absolute cwd values while rejecting escapes."""
+    if not isinstance(cwd, str) or not cwd or "\0" in cwd or "\\" in cwd or cwd.startswith("~"):
+        raise ShellRejected("cy_shell working directory must be project-relative")
+    if ".." in Path(cwd).parts:
+        raise ShellRejected("cy_shell working directory must be project-relative")
+    if cwd.startswith("/"):
+        project_root = Path(project).resolve()
+        candidate = Path(cwd).resolve()
+        try:
+            relative = candidate.relative_to(project_root).as_posix()
+        except ValueError as exc:
+            raise ShellRejected("cy_shell working directory must be project-relative") from exc
+        return "." if not relative or relative == "." else relative
+    return cwd
 
 
 def _copy_inputs(project: Path, workspace: Path) -> None:
@@ -93,14 +116,36 @@ def _copy_inputs(project: Path, workspace: Path) -> None:
         raise ShellRejected("project inputs changed while preparing the sandbox")
 
 
+def _resolve_developer_dir() -> Path | None:
+    allowed = {Path("/Library/Developer/CommandLineTools").resolve()}
+    allowed.update(path.resolve() for path in Path("/Applications").glob("Xcode*.app/Contents/Developer"))
+    candidates = [
+        os.environ.get("DEVELOPER_DIR"),
+        "/private/var/select/developer_dir",
+        "/private/var/db/xcode_select_link",
+    ]
+    for raw in candidates:
+        if not raw:
+            continue
+        candidate = Path(raw).resolve()
+        if candidate.is_dir() and (candidate in allowed or any(root in candidate.parents for root in allowed)):
+            return candidate
+    return None
+
+
 def _profile(scratch: Path, writable: list[Path]) -> str:
     toolchains = [Path(path) for path in _SYSTEM_READ]
     for prefix in (Path("/opt/homebrew"), Path("/usr/local")):
         toolchains.extend(prefix / name for name in ("bin", "Cellar", "opt", "lib", "include", "share"))
         toolchains.append(prefix / "Library" / "Homebrew")
         toolchains.extend((prefix / "etc").glob("openssl*"))
-    toolchains.extend(Path("/Applications").glob("Xcode*.app/Contents/Developer"))
-    read_paths = {path.resolve() for path in toolchains if path.exists()} | {scratch}
+    toolchains.extend(Path("/Applications").glob("Xcode*.app/Contents"))
+    read_paths: set[Path] = {scratch}
+    for path in toolchains:
+        if path.is_symlink() or path.exists():
+            read_paths.add(path)
+        if path.exists():
+            read_paths.add(path.resolve())
     # Allow looking up ancestors, without granting reads of their contents.
     parents = {parent for path in read_paths for parent in path.parents}
     quote = lambda value: json.dumps(str(value), ensure_ascii=False)
@@ -157,7 +202,9 @@ def _run(argv: list[str], cwd: Path, env: dict[str, str], deadline: float) -> tu
                         break
                     block = os.read(process.stdout.fileno(), 16384)
                     if not block:
-                        process.wait(timeout=max(0, deadline - time.monotonic()))
+                        rem = deadline - time.monotonic()
+                        if process.poll() is None:
+                            process.wait(timeout=max(0.05, rem))
                         break
                     limit = _OUTPUT_LIMIT - len(chunks)
                     chunks.extend(block[:limit])
@@ -165,13 +212,15 @@ def _run(argv: list[str], cwd: Path, env: dict[str, str], deadline: float) -> tu
                         status = "output_limit"
                         break
         except subprocess.TimeoutExpired:
-            status = "timeout"
+            if process.poll() is None:
+                status = "timeout"
         finally:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.wait()
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
     code = {"timeout": 124, "output_limit": 125}.get(status, process.returncode)
     return code, bytes(chunks), status
 
@@ -179,16 +228,26 @@ def _run(argv: list[str], cwd: Path, env: dict[str, str], deadline: float) -> tu
 def run_fenced_shell(project: Path, role: str, commands: object, cwd: str = ".",
                      *, timeout_seconds: int = 90) -> dict:
     commands = allowed_commands(role, commands)
-    if (not isinstance(cwd, str) or not cwd or "\0" in cwd or "\\" in cwd
-            or cwd.startswith(("/", "~")) or ".." in Path(cwd).parts):
-        raise ShellRejected("cy_shell working directory must be project-relative")
+    cwd = _normalize_cwd(project, cwd)
     if sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").is_file():
         raise ShellRejected("cy_shell requires the macOS sandbox-exec runner")
-    search_path = os.pathsep.join(_SYSTEM_BIN)
+    developer_dir = _resolve_developer_dir()
+    bin_dirs = list(_SYSTEM_BIN)
+    if developer_dir is not None and (developer_dir / "usr" / "bin").is_dir():
+        bin_dirs.insert(0, str(developer_dir / "usr" / "bin"))
+    search_path = os.pathsep.join(bin_dirs)
     executables = [shutil.which(argv[0], path=search_path) for argv in commands]
+    installed = [
+        " ".join(prefix)
+        for prefix in FENCED_SHELL_COMMANDS.get(role, ())
+        if shutil.which(prefix[0], path=search_path) is not None
+    ]
+    installed_hint = ", ".join(installed) or "(none)"
     for argv, executable in zip(commands, executables):
         if executable is None:
-            raise ShellRejected(f"required cy_shell tool is unavailable: {argv[0]}")
+            raise ShellRejected(
+                f"required cy_shell tool is unavailable: {argv[0]} (installed for {role}: {installed_hint})"
+            )
     with tempfile.TemporaryDirectory(prefix="cybertron-role-shell-") as directory:
         scratch = Path(directory).resolve()
         workspace = scratch / "project"
@@ -209,9 +268,7 @@ def run_fenced_shell(project: Path, role: str, commands: object, cwd: str = ".",
             "CARGO_HOME": str(temp / "cargo-home"), "npm_config_cache": str(temp / "npm-cache"),
             "CARGO_TARGET_DIR": str(workspace / "target"), "LANG": "C",
         }
-        developer_dir = Path("/private/var/select/developer_dir").resolve()
-        if (developer_dir == Path("/Library/Developer/CommandLineTools")
-                or developer_dir in Path("/Applications").glob("Xcode*.app/Contents/Developer")):
+        if developer_dir is not None:
             env["DEVELOPER_DIR"] = str(developer_dir)
         input_sha256 = _source_digest(workspace)
         profile = _profile(scratch, writable)

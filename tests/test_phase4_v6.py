@@ -94,6 +94,8 @@ class DeletePathTests(unittest.TestCase):
     def test_delete_requires_confirm_and_removes_exact_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
+            (project / ".cybertron").mkdir(parents=True, exist_ok=True)
+            (project / ".cybertron" / "project.json").write_text('{"governance_mode": "strict"}', encoding="utf-8")
             target = project / "target"
             target.mkdir()
             (target / "marker.txt").write_text("x", encoding="utf-8")

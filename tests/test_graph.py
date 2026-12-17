@@ -57,6 +57,15 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(PlanGraph.from_dict(graph.to_dict()).access_mode, "danger-full-access")
         with self.assertRaisesRegex(GraphRejected, "generated config"):
             PlanGraph([node(write_scope=(".git/config",))], access_mode="danger-full-access")
+        for protected in (
+            "./.git/config",
+            "./.cybertron/project.json",
+            "./cybertron/registry.py",
+            "./.cybertron/./project.json",
+        ):
+            with self.subTest(protected=protected):
+                with self.assertRaisesRegex(GraphRejected, "generated config"):
+                    PlanGraph([node(write_scope=(protected,))], access_mode="danger-full-access")
 
     def test_write_scope_outside_role_and_hard_denials_rejected(self):
         for scope in ("tests/**", ".git/config", ".cybertron/runs/r1/**", "../src/**"):

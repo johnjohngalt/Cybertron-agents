@@ -16,18 +16,23 @@ SOURCES = (
     "pyproject.toml",
     "install.sh",
     "cybertron/installer.py",
+    "cybertron/dsh_adapter/package.json",
 )
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 
 
 def current_versions(files: dict[str, str]) -> dict[str, str]:
     package = json.loads(files["package.json"])["version"]
+    dsh_package = json.loads(files["cybertron/dsh_adapter/package.json"])["version"]
     patterns = {
         "pyproject.toml": r'(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"$',
         "install.sh": r'(?m)^VERSION="v([0-9]+\.[0-9]+\.[0-9]+)"$',
         "cybertron/installer.py": r'(?m)^DEFAULT_REF = "v([0-9]+\.[0-9]+\.[0-9]+)"$',
     }
-    versions = {"package.json": package}
+    versions = {
+        "package.json": package,
+        "cybertron/dsh_adapter/package.json": dsh_package,
+    }
     for name, pattern in patterns.items():
         matches = re.findall(pattern, files[name])
         if len(matches) != 1:
@@ -59,6 +64,8 @@ def render(files: dict[str, str], target: str) -> dict[str, str]:
                                     f'DEFAULT_REF = "v{target}"'),
                                    (f'        return "{old}"',
                                     f'        return "{target}"')],
+        "cybertron/dsh_adapter/package.json": [(f'"version": "{old}"',
+                                                f'"version": "{target}"')],
     }
     result = {}
     for name, changes in replacements.items():

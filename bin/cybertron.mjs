@@ -63,12 +63,21 @@ function parseArgs(argv) {
     if (arg === '--global') {
       opts.global = true;
     } else if (arg === '--project') {
+      if (i + 1 >= argv.length || argv[i + 1].startsWith('-')) {
+        opts.error = '--project 需要一个目录参数';
+        break;
+      }
       opts.global = false;
       opts.projectDir = argv[i + 1];
       i += 1;
     } else if (arg.startsWith('--project=')) {
+      const value = arg.slice('--project='.length);
+      if (!value) {
+        opts.error = '--project 需要一个目录参数';
+        break;
+      }
       opts.global = false;
-      opts.projectDir = arg.slice('--project='.length);
+      opts.projectDir = value;
     } else if (arg === '--allow-duplicate') {
       opts.allowDuplicate = true;
     } else if (arg === '--apply') {
@@ -187,6 +196,11 @@ function runDoctor(opts) {
   const other = otherInstallBase(opts.global);
   const duplicate = path.resolve(other) !== path.resolve(base)
     && existsSync(path.join(other, 'plugins', 'cybertron.js'));
+  const configStatus = existsSync(config) ? ensureConfig(base, true).action : 'missing';
+  const configValid = configStatus === 'has-default' || configStatus === 'missing-default';
+  const configLabel = configStatus === 'missing'
+    ? '缺失'
+    : (configValid ? '存在' : `损坏（${configStatus}）`);
 
   console.log(`目标: ${base}`);
   console.log(`安装模式: ${opts.global ? '全局' : '项目'}`);
@@ -194,35 +208,44 @@ function runDoctor(opts) {
   console.log(`已安装角色: ${agents.length}（期望 ${expected}）`);
   console.log(`已安装命令: ${commands.length}`);
   console.log(`运行时: ${existsSync(plugin) && existsSync(pluginHelper) && existsSync(pluginPolicy) && existsSync(runtime) ? '存在' : '缺失'}`);
-  console.log(`配置: ${existsSync(config) ? '存在' : '缺失'}`);
+  console.log(`配置: ${configLabel}`);
   console.log(`node: ${process.version}`);
 
   if (duplicate) {
     console.log('提示: 检测到全局与项目重复安装；只保留一处，另一个插件会被重复加载。');
   }
-  if (agents.length !== expected) {
+  if (!configValid && existsSync(config)) {
+    console.log('提示: OpenCode 配置文件无效，请修复 opencode.jsonc。');
+  } else if (agents.length !== expected) {
     console.log('提示: 角色数量不符，重新运行当前安装入口的 init --apply。');
   }
-  if (agents.length !== expected || commands.length !== 1 || !existsSync(config)
+  if (agents.length !== expected || commands.length !== 1 || !configValid
       || !existsSync(plugin) || !existsSync(pluginHelper) || !existsSync(pluginPolicy) || !existsSync(runtime)) {
+    if (agents.length === expected && configValid) {
+      console.log('提示: 安装文件不完整，重新运行当前安装入口的 init --apply。');
+    }
     process.exitCode = 1;
   }
 }
 
 const argv = process.argv.slice(2);
+if (argv.length === 0) {
+  usage();
+  process.exit(0);
+}
+const cmd = argv[0];
+if (cmd === 'models') process.exit(runModelCli(argv.slice(1)));
+if (cmd === 'v6') process.exit(runV6Cli(argv.slice(1)));
 if (argv.includes('--version') || argv.includes('-v')) {
   const pkg = JSON.parse(readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
   console.log(pkg.version);
   process.exit(0);
 }
-if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
+if (argv.includes('--help') || argv.includes('-h')) {
   usage();
   process.exit(0);
 }
 
-const cmd = argv[0];
-if (cmd === 'models') process.exit(runModelCli(argv.slice(1)));
-if (cmd === 'v6') process.exit(runV6Cli(argv.slice(1)));
 if (cmd === 'dsh') {
   if (argv[1] === 'path') {
     runDshPath();

@@ -35,6 +35,11 @@
           "effect": "allow"
         },
         {
+          "action": "cy_cancel",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
           "action": "cy_runs",
           "resource": "*",
           "effect": "allow"
@@ -3832,6 +3837,16 @@
         {
           "action": "shell",
           "resource": "python3 -m pip install *",
+          "effect": "ask"
+        },
+        {
+          "action": "shell",
+          "resource": "python -m pip install *",
+          "effect": "ask"
+        },
+        {
+          "action": "shell",
+          "resource": "py -m pip install *",
           "effect": "ask"
         },
         {

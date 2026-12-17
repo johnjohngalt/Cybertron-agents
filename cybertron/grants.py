@@ -79,8 +79,12 @@ def _covers(granted: Any, requested: Any) -> bool:
     if granted is None:
         return True
     if isinstance(granted, dict) and isinstance(requested, dict):
-        return all(key in granted and _covers(granted[key], value)
-                   for key, value in requested.items())
+        if not granted:
+            return True
+        if not requested:
+            return False
+        return all(key in requested and _covers(value, requested[key])
+                   for key, value in granted.items())
     if isinstance(granted, (list, tuple)) and isinstance(requested, (list, tuple)):
         return all(any(_covers(candidate, value) for candidate in granted)
                    for value in requested)

@@ -57,10 +57,10 @@ class MegatronusCircuitBreaker:
             return None
         try:
             resolved = (self.workspace_root / normalized).resolve()
-            resolved.relative_to(self.workspace_root)
+            real_rel = resolved.relative_to(self.workspace_root).as_posix()
         except (ValueError, OSError, RuntimeError):
             return None
-        return normalized
+        return real_rel if real_rel and real_rel != "." else None
 
     def verify_tool_call(self, action: str, resource: str, payload_signature: str) -> Tuple[PermissionEffect, str]:
         if action in ("read", "edit"):
@@ -94,19 +94,50 @@ class MegatronusCircuitBreaker:
             if "\n" in resource or "`" in resource or "$(" in resource:
                 return PermissionEffect.DENY, "Shell substitution or multiline command denied"
             try:
+                raw_lexer = shlex.shlex(resource, posix=False, punctuation_chars=";&|<>")
+                raw_lexer.whitespace_split = True
+                raw_tokens = list(raw_lexer)
                 lexer = shlex.shlex(resource, posix=True, punctuation_chars=";&|<>")
                 lexer.whitespace_split = True
                 tokens = list(lexer)
             except ValueError:
                 return PermissionEffect.DENY, "Malformed shell command denied"
-            if any(any(char in token for char in ";&|<>") for token in tokens):
+            if any(token and set(token) <= set(";&|<>") for token in raw_tokens):
                 return PermissionEffect.DENY, "Shell chaining or redirection denied"
-            lowered = resource.lower()
+            lowered = " ".join(tokens).lower()
             for hazard in self.HIGH_ENTROPY_PATTERNS:
-                if hazard in lowered:
+                if hazard in lowered or (hazard == "openocd " and tokens and Path(tokens[0]).name.lower() == "openocd"):
                     return (
                         PermissionEffect.ASK,
                         f"[Megatronus Physical/Entropy Gate] Command '{hazard}' requires human approval.",
+                    )
+            if tokens:
+                exe = Path(tokens[0]).name.lower()
+                flags = {tok.lower() for tok in tokens[1:] if tok.startswith("-") and not tok.startswith("--")}
+                long_flags = {tok.lower() for tok in tokens[1:] if tok.startswith("--")}
+                if exe == "rm" and (
+                    ("r" in "".join(flags) or "--recursive" in long_flags)
+                    and ("f" in "".join(flags) or "--force" in long_flags)
+                ):
+                    return (
+                        PermissionEffect.ASK,
+                        "[Megatronus Physical/Entropy Gate] Command 'rm -rf' requires human approval.",
+                    )
+                if exe == "git" and "push" in [t.lower() for t in tokens[1:]] and (
+                    "-f" in flags or any(f == "--force" or f.startswith("--force-with-lease") for f in long_flags)
+                ):
+                    return (
+                        PermissionEffect.ASK,
+                        "[Megatronus Physical/Entropy Gate] Command 'git push --force' requires human approval.",
+                    )
+                if exe in {"pio", "platformio"} and "run" in [t.lower() for t in tokens[1:]] and (
+                    "--target=upload" in long_flags or any(t == "--upload-port" or t.startswith("--upload-port=") for t in tokens[1:])
+                    or any(tokens[i] in {"-t", "--target"} and i + 1 < len(tokens) and tokens[i + 1].lower() == "upload"
+                           for i in range(len(tokens)))
+                ):
+                    return (
+                        PermissionEffect.ASK,
+                        "[Megatronus Physical/Entropy Gate] Command 'pio run -t upload' requires human approval.",
                     )
 
         return matched_effect, f"RBAC evaluated to '{matched_effect.value}' for {action}:{resource}"

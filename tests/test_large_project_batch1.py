@@ -34,6 +34,7 @@ class LargeProjectBatch1Tests(unittest.TestCase):
             (project / "guides").mkdir()
             (project / "infra").mkdir()
             (project / ".cybertron" / "project.json").write_text(json.dumps({
+                "governance_mode": "strict",
                 "code_roots": ["packages/api", "services/worker/"],
                 "test_roots": ["e2e", "integration"],
                 "doc_roots": ["guides"],

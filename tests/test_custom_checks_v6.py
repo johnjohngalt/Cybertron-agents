@@ -64,6 +64,7 @@ class CustomChecksAndProfilesTests(unittest.TestCase):
             (project / ".next").mkdir()
             (project / ".next" / "bundle.js").write_text("ignored", encoding="utf-8")
             (project / ".cybertron" / "project.json").write_text(json.dumps({
+                "governance_mode": "strict",
                 "ignore_dirs": ["huge_cache"],
                 "checks": {
                     "test:api": {

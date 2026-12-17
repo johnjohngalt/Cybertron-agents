@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterable, Tuple
 
+from . import access
 from .access import DEFAULT_ACCESS_MODE, HOST_STATE_DIRECTORIES, hard_denied, normalize_access_mode
 
 
@@ -52,6 +53,28 @@ PRUNED_DIRS = frozenset({"node_modules", ".venv", "venv", "__pycache__",
                          ".parcel-cache", "coverage", ".tox", ".eggs"})
 
 
+_BYTECODE_CACHE_DIRS = frozenset({"__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"})
+_GIT_VOLATILE_SUBTREES = (
+    ".git/objects", ".git/worktrees", ".git/logs", ".git/refs/heads/cybertron",
+)
+
+
+def _fs_path_key(rel: str) -> str:
+    return rel.casefold() if access.fs_is_case_insensitive() else rel
+
+
+def _path_in(rel: str, exact: Iterable[str], prefixes: Tuple[str, ...] = ()) -> bool:
+    key = _fs_path_key(rel)
+    folded_exact = {_fs_path_key(item) for item in exact}
+    folded_prefixes = tuple(_fs_path_key(item) for item in prefixes)
+    return key in folded_exact or (folded_prefixes and key.startswith(folded_prefixes))
+
+
+def _is_protected_git_worktree_path(rel: str) -> bool:
+    return _path_in(rel, (".git/worktrees", ".git/refs/heads/cybertron"),
+                    (".git/worktrees/", ".git/refs/heads/cybertron/"))
+
+
 class ScopeGuard:
     """Check a node's actual workspace diff; never follow workspace symlinks."""
 
@@ -89,9 +112,11 @@ class ScopeGuard:
                          if not self._host_managed(path)})
 
     def _allowed(self, path: str, *, is_dir: bool) -> bool:
-        if self.allow_vcs_state and (path in {".git", ".git/objects", ".git/refs", ".git/logs",
-                                              ".git/index", ".git/COMMIT_EDITMSG", ".git/HEAD"}
-                                     or path.startswith((".git/objects/", ".git/refs/", ".git/logs/", ".git/index"))):
+        if self.allow_vcs_state and _path_in(
+                path,
+                (".git", ".git/objects", ".git/refs", ".git/logs",
+                 ".git/index", ".git/COMMIT_EDITMSG", ".git/HEAD"),
+                (".git/objects/", ".git/refs/", ".git/logs/", ".git/index")):
             return True
         if self._hard_denied(path):
             return False
@@ -131,11 +156,17 @@ class ScopeGuard:
                 if self._host_managed(rel):
                     dirs.remove(name)
                     continue
+                if _path_in(rel, _GIT_VOLATILE_SUBTREES):
+                    dirs.remove(name)
+                    continue
                 info = path.lstat()
                 if stat.S_ISLNK(info.st_mode):
                     entries[rel] = FileState("symlink", os.readlink(path).encode(), info.st_mode)
                     dirs.remove(name)
                 elif stat.S_ISDIR(info.st_mode):
+                    if ignore is None and name in _BYTECODE_CACHE_DIRS:
+                        dirs.remove(name)
+                        continue
                     entries[rel] = FileState("directory", mode=stat.S_IMODE(info.st_mode))
                     if ignore is None and name in PRUNED_DIRS:
                         # Dependency and cache trees dominate large repositories.
@@ -201,6 +232,8 @@ class ScopeGuard:
         # Remove changed entries first, deepest to shallowest. Symlinked
         # directories are opaque; removing them cannot touch their targets.
         for rel in sorted(rejected, key=lambda value: value.count("/"), reverse=True):
+            if _is_protected_git_worktree_path(rel):
+                continue
             path = self.workspace / rel
             parent = path.parent
             unsafe_parent = False
@@ -220,6 +253,8 @@ class ScopeGuard:
                 path.unlink()
         # Recreate old directories before files. Never write through a symlink.
         for rel in sorted(rejected, key=lambda value: value.count("/")):
+            if _is_protected_git_worktree_path(rel):
+                continue
             state = before.entries.get(rel)
             if state is None:
                 continue

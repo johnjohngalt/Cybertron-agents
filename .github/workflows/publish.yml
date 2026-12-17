@@ -18,7 +18,8 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-15-intel
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,11 +43,12 @@ jobs:
           python scripts/bump_version.py "${RELEASE_TAG#v}" --check
           test -f "docs/releases/${RELEASE_TAG}.md"
       - name: Install clang-tidy
-        run: brew install llvm
+        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install llvm
 
       - name: Run release gates
         run: |
           python -m unittest discover -s tests -v
+          node --test tests/*.test.mjs
           python -m cybertron.stage5_verify
           python cybertron_primes_engine.py
 

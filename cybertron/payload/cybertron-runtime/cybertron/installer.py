@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = "zhiwenC125/Cybertron-agents"
-DEFAULT_REF = "v0.11.2"
+DEFAULT_REF = "v0.12.0"
 KNOWN_AGENT_COUNT = 13
 MINIMAL_CONFIG = (
     '{\n'
@@ -43,7 +43,7 @@ def _version() -> str:
 
         return version("cybertron-agents")
     except Exception:
-        return "0.11.2"
+        return "0.12.0"
 
 
 def default_base(global_install: bool, project: str) -> Path:
@@ -91,6 +91,9 @@ def resolve_payload(
     repo = here.parent
     if (repo / ".opencode" / "agents").is_dir():
         return repo / ".opencode"
+
+    if here.parent.name == "cybertron-runtime" and (here.parent.parent / "agents").is_dir():
+        return here.parent.parent
 
     if allow_download:
         return download_payload(ref or DEFAULT_REF, expected_sha256)
@@ -154,7 +157,10 @@ def plan(payload: Path, base: Path) -> list:
     runtime = payload / "cybertron-runtime" / "cybertron"
     if not runtime.is_dir():
         runtime = payload.parent / "cybertron"
-    extras = [("plugins", payload / "plugins" / name, base / "plugins" / name)
+    plugins_dir = payload / "plugins"
+    if not (plugins_dir / "cybertron.js").is_file():
+        plugins_dir = payload.parent / "cybertron" / "v6_plugin"
+    extras = [("plugins", plugins_dir / name, base / "plugins" / name)
               for name in ("cybertron.js", "hook_logic.mjs", "shell_policy.mjs")]
     extras.extend(("runtime", src, base / "cybertron-runtime" / "cybertron" / src.name)
                   for src in sorted(runtime.glob("*.py")))
@@ -361,8 +367,13 @@ def run_init(args) -> int:
 
 def dsh_bundle_dir(payload: Path) -> Path:
     """Return the DSH adapter bundle shipped with this payload."""
-    candidates = (payload / "dsh-adapter", payload / "dsh_adapter",
-                  Path(__file__).resolve().parent / "dsh_adapter")
+    candidates = (
+        payload / "dsh-adapter",
+        payload / "dsh_adapter",
+        payload.parent / "cybertron" / "dsh_adapter",
+        payload.parent / "dsh-adapter",
+        Path(__file__).resolve().parent / "dsh_adapter",
+    )
     for candidate in candidates:
         if (candidate / "package.json").is_file():
             return candidate.resolve()
@@ -401,6 +412,14 @@ def run_doctor(args) -> int:
         expected = len(list_markdown(payload / "agents"))
         source = f"本地 payload: {payload}"
     config = base / "opencode.jsonc"
+    config_action, _ = ensure_config(base, True)
+    config_valid = config.is_file() and config_action in ("has-default", "missing-default")
+    if not config.exists():
+        config_status = "缺失"
+    elif not config_valid:
+        config_status = f"损坏（{CONFIG_LABELS.get(config_action, config_action)}）"
+    else:
+        config_status = "存在"
 
     print(f"目标: {base}")
     print(f"安装模式: {'全局' if args.global_ else '项目'}")
@@ -409,15 +428,20 @@ def run_doctor(args) -> int:
     print(f"已安装角色: {len(agents)}（期望 {expected}）")
     print(f"已安装命令: {len(commands)}")
     print(f"运行时: {'存在' if plugin.is_file() and plugin_helper.is_file() and plugin_policy.is_file() and runtime.is_file() else '缺失'}")
-    print(f"配置: {'存在' if config.exists() else '缺失'}")
+    print(f"配置: {config_status}")
     print(f"python: {sys.version.split()[0]}")
-    healthy = len(agents) == expected and len(commands) == 1 and config.is_file() \
+    healthy = len(agents) == expected and len(commands) == 1 and config_valid \
         and plugin.is_file() and plugin_helper.is_file() and plugin_policy.is_file() \
         and runtime.is_file()
     if duplicate:
         print("提示: 检测到全局与项目重复安装；只保留一处，另一个插件会被重复加载。")
     if not healthy:
-        print("提示: 角色数量不符，重新运行当前安装入口的 init --apply。")
+        if config.exists() and not config_valid:
+            print("提示: OpenCode 配置文件无效，请修复 opencode.jsonc。")
+        elif len(agents) != expected:
+            print("提示: 角色数量不符，重新运行当前安装入口的 init --apply。")
+        else:
+            print("提示: 安装文件不完整，重新运行当前安装入口的 init --apply。")
     return 0 if healthy else 1
 
 
@@ -480,6 +504,9 @@ def main(argv=None) -> int:
     if argv and argv[0] == "v6":
         from .v6_cli import main as v6_main
         return v6_main(argv[1:])
+    if argv and argv[0] == "models":
+        from .model_cli import main as models_main
+        return models_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command in {"init", "doctor"}:

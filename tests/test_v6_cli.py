@@ -51,6 +51,7 @@ class V6CliTests(unittest.TestCase):
         code, text, err = self.output(["show", self.run_id])
         self.assertEqual(code, 0)
         self.assertEqual(err, "")
+        self.assertIn("governance_mode:", text)
         self.assertIn("coverage: 0/1", text)
         self.assertIn("d1", text)
 
@@ -110,6 +111,11 @@ class V6CliTests(unittest.TestCase):
         self.assertIn("bad-json-dir", err)
         self.assertIn("00000000-0000-0000-0000-000000000000", err)
 
+        show_code, show_out, show_err = self.output(["show", self.run_id])
+        self.assertEqual(show_code, 0)
+        self.assertEqual(show_err, "")
+        self.assertIn(self.run_id, show_out)
+
     def test_symlinked_storage_returns_exit_code_2(self):
         with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as target:
             project = Path(outer) / "proj"
@@ -119,6 +125,16 @@ class V6CliTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(out, "")
             self.assertIn("错误:", err)
+
+    def test_short_prefix_and_slug_resolve_show_grants_and_lineage(self):
+        short_id = self.run_id[:8]
+        for argv in (["show", short_id], ["grants", short_id], ["lineage", short_id]):
+            code, out, err = self.output(argv)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, "")
+        code, out, err = self.output(["show", self.slug])
+        self.assertEqual(code, 0, err)
+        self.assertIn(self.run_id, out)
 
 
 if __name__ == "__main__":

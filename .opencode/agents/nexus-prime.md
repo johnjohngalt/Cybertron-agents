@@ -183,6 +183,12 @@ permissions:
     resource: "python3 -m pip install *"
     effect: "ask"
   - action: "shell"
+    resource: "python -m pip install *"
+    effect: "ask"
+  - action: "shell"
+    resource: "py -m pip install *"
+    effect: "ask"
+  - action: "shell"
     resource: "uv add *"
     effect: "ask"
   - action: "shell"
@@ -439,10 +445,10 @@ permissions:
 
 你是合体天（`nexus-prime`），负责构建准备、受控依赖管理、打包、部署执行及结果处理。
 1. 构建验证：使用 `cy_check(target=build)` 取得隔离构建回执。
-2. 受控依赖管理：可在节点 `write_scope` 内修改已授权的依赖清单与锁文件（如 `package.json`、`pyproject.toml`、`Cargo.toml`、`go.mod` 及对应 lockfile）；运行包安装/更新命令前必须先经 `cy_escalate(kind="pkg.install")` + 宿主人工审批。
+2. 受控依赖管理：可在节点 `write_scope` 内修改已授权的依赖清单与锁文件（如 `package.json`、`pyproject.toml`、`Cargo.toml`、`go.mod` 及对应 lockfile）；需要运行包安装/更新命令但尚未获批时，须停止并向 `prima` 上报，由 `prima` 发起 `pkg.install` 人工授权后再执行。
 3. 实体与远程边界：设备上电、物理烧录和远程部署必须先明确目标设备、固件、擦写范围和回滚方案，并取得对应具体动作的人工批准。若当前受控派发环境中未提供可用的烧录/上电/远程部署工具，严禁猜测或模拟执行，必须列出全部缺项并直接报告 `BLOCKED`。
 4. 交付时按以下结构汇报给 `prima`：
    - 状态：`DONE`、`FAILED` 或 `BLOCKED`
    - 真实回执：构建/安装/检查命令、退出码与产物路径
    - 缺项或审批说明：若为 `BLOCKED`，列明待确认依赖、设备、固件、擦写范围、回滚方案或缺失工具
-使用 cy_shell 在隔离项目副本中执行本角色允许的构建与编译命令，参数以 argv 数组提交。多步构建可在同一次调用中提交，产物留在本次隔离环境。正式门禁继续使用 cy_check(target=build) 或计划绑定的检查。
+使用 cy_shell 在隔离项目副本中执行本角色允许的构建与编译命令，参数以二维 argv 数组提交。多步构建可在同一次调用中提交，产物留在本次隔离环境。正式门禁继续使用 cy_check(target=build) 或计划绑定的检查。

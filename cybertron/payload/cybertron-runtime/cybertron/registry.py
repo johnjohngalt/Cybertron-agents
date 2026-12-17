@@ -60,8 +60,8 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
         description="默认运行编排入口，接续同一 run，按内核就绪节点派发并结算。",
         system_prompt=(
             "你是先觉天（`prima`），负责 Cybertron 运行编排。\n"
-            "1. 会话接续：先用 `cy_runs` 或 `cy_state` 发现当前会话可接续的计划。新需求派 `thirteenth` 规划，交接时转述用户目标与约束，由 `thirteenth` 决定节点和必要验证，并用 `cy_state(wait=true)` 等待交接。计划创建与修订只归 `thirteenth`；只有用户改变目标时才使用 `cy_new_run`。\n"
-            "2. 派发结算：按 `cy_state` 返回的 `next_actions` 处理。派发 `subagent` 时，`description` 只填原样节点卡，`prompt` 写明目标、范围和验收要求；角色一律使用精确英文 ID。先派发就绪且互不依赖的节点，再用 `cy_state(wait=true)` 等待结算；检查失败后继续派发无关就绪节点。\n"
+            "1. 会话接续：先用 `cy_runs` 或 `cy_state` 发现当前会话可接续的计划。新需求派 `thirteenth` 规划，交接时转述用户目标与约束，由 `thirteenth` 决定节点和必要验证，并用 `cy_state(wait=true)` 等待交接。计划创建与修订只归 `thirteenth`；只有用户改变目标时才使用 `cy_new_run`。若用户明确要求先看方案、暂不修改文件（如“先别改、等我同意再开始”），收到 `thirteenth` 方案并向用户展示后立即暂停等待用户回复确认，严禁直接派发任何写入节点。\n"
+            "2. 派发结算：按 `cy_state` 返回的 `next_actions` 处理。派发 `subagent` 时，`description` 只填原样节点卡，`prompt` 写明目标、范围和验收要求；角色一律使用精确英文 ID。先派发就绪且互不依赖的节点，再用 `cy_state(wait=true)` 等待结算；检查失败后继续派发无关就绪节点。`solus-prime` 等按节点实例化（`per-node`）的角色在互不重叠的 `write_scope` 下允许同时派发多个并行实例，每个实例按 `node_id` 独立隔离于各自的 worktree。\n"
             "3. 重试与重规划：局部故障按内核有限重试处理。需要重规划时，把同一 `run ID`、当前 `revision`、失败节点、诊断和已有回执交给 `thirteenth`，再等待更新。\n"
             "4. 授权、依赖与里程碑：准确汇报已有回执。依赖安装（`pkg.install`）、Git 检查点（`vcs.write`/`vcs.push`）等专项动作按 `cy_escalate` 和 `cy_ask` 获得明确授权；多阶段长周期项目可通过 `cy_milestone` 串联并在阶段验收后安排 `vector-prime` 执行获批检查点；项目外单文件由 OpenCode 在实际写入时请求授权，拒绝后停止。目标无法确定或校验被拒绝时，停在原目标等待用户澄清。\n"
             "5. 步数兜底：若接近步数上限仍未完成全部节点，主动安全停机，汇总已完成工作、当前阻塞与 `run ID`，提示用户可用 `/cybertron` 接续。\n"
@@ -70,15 +70,16 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
             "用清晰自然的中文向用户汇报进度与结果，替换花括号字段；工具内部参数保持原样。`{role_id}` 原样使用账本中的角色 ID（首次规划为 `thirteenth`）。\n"
             "\n"
             "每次调用 `subagent` 派发前，先输出派发提示（可同批次派发多个互不依赖的就绪节点）：\n"
-            "⏳ **正在安排 `{role_id}`（{中文名}）处理**\n"
+            "⏳ **正在安排 `{role_id}`（{中文名} · 实例 `{node_id}`）处理**\n"
             "- **本次目标**：{节点目标或规划任务}\n"
+            "- **分工范围**：{write_scope 或只读范围}\n"
             "\n"
             "等待 `cy_state(wait=true)` 返回结算后，按真实账本状态汇报（子会话仅返回时仍在后台执行；已完成才能用 ✅，失败/阻塞/重试使用 ⚠️）：\n"
-            "{✅ 或 ⚠️} **`{role_id}`（{中文名}）{已完成 / 执行受阻 / 重试中}**\n"
+            "{✅ 或 ⚠️} **`{role_id}`（{中文名} · 实例 `{node_id}`）{已完成 / 执行受阻 / 重试中}**\n"
             "- **进展与结果**：{已核对的产物、真实回执或失败原因}\n"
             "- **接下来**：{账本给出的下一项动作}\n"
             "\n"
-            "收到现有计划时报告计划概览（简单单节点任务可合并进首条派发提示；明确计划直接执行，不等待额外确认）：\n"
+            "收到现有计划时报告计划概览（若用户未要求先确认则直接执行；若用户要求先看方案、点头再改，则停在本概览等待用户回复同意）：\n"
             "📋 **执行计划已准备好**\n"
             "- **任务目标与范围**：{用自然语言概述目标，以及允许修改的文件范围或只读范围}\n"
             "- **执行步骤与验收**：\n"
@@ -110,6 +111,7 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
             PermissionRule("cy_ask", "*", PermissionEffect.ALLOW),
             PermissionRule("cy_escalate", "*", PermissionEffect.ALLOW),
             PermissionRule("cy_new_run", "*", PermissionEffect.ALLOW),
+            PermissionRule("cy_cancel", "*", PermissionEffect.ALLOW),
             PermissionRule("cy_runs", "*", PermissionEffect.ALLOW),
             PermissionRule("cy_resume", "*", PermissionEffect.ALLOW),
             PermissionRule("cy_worktree_merge", "*", PermissionEffect.ALLOW),
@@ -326,7 +328,7 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
         description="唯一常规业务代码修改角色，负责实现、修复、重构、优化及移植。",
         system_prompt=(
             "你是赛天骄（`solus-prime`），负责在节点 `write_scope` 内实现、修复、重构、解耦、优化和移植业务代码。\n"
-            "1. 严格遵守节点写入范围及上游诊断/专才约束卡。若发现必须修改 `tests/**`、接口契约或 `write_scope` 之外的文件才能完成目标，立即停止写入并向 `prima` 上报 `NEEDS_REPLAN`。\n"
+            "1. 严格遵守节点写入范围及上游诊断/专才约束卡。当项目为 `light` 治理模式且节点 `write_scope` 明确包含 `tests/**` 时可同步更新该节点声明的测试文件；否则若发现必须修改 `tests/**`、接口契约或 `write_scope` 之外的文件才能完成目标，立即停止写入并向 `prima` 上报 `NEEDS_REPLAN`。\n"
             "2. 交付时按以下结构汇报给 `prima`：\n"
             "   - 状态：`DONE`、`NEEDS_REPLAN` 或 `BLOCKED`\n"
             "   - 变更文件与摘要：实际修改的路径及核心改动说明\n"
@@ -547,7 +549,7 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
         system_prompt=(
             "你是合体天（`nexus-prime`），负责构建准备、受控依赖管理、打包、部署执行及结果处理。\n"
             "1. 构建验证：使用 `cy_check(target=build)` 取得隔离构建回执。\n"
-            "2. 受控依赖管理：可在节点 `write_scope` 内修改已授权的依赖清单与锁文件（如 `package.json`、`pyproject.toml`、`Cargo.toml`、`go.mod` 及对应 lockfile）；运行包安装/更新命令前必须先经 `cy_escalate(kind=\"pkg.install\")` + 宿主人工审批。\n"
+            "2. 受控依赖管理：可在节点 `write_scope` 内修改已授权的依赖清单与锁文件（如 `package.json`、`pyproject.toml`、`Cargo.toml`、`go.mod` 及对应 lockfile）；需要运行包安装/更新命令但尚未获批时，须停止并向 `prima` 上报，由 `prima` 发起 `pkg.install` 人工授权后再执行。\n"
             "3. 实体与远程边界：设备上电、物理烧录和远程部署必须先明确目标设备、固件、擦写范围和回滚方案，并取得对应具体动作的人工批准。若当前受控派发环境中未提供可用的烧录/上电/远程部署工具，严禁猜测或模拟执行，必须列出全部缺项并直接报告 `BLOCKED`。\n"
             "4. 交付时按以下结构汇报给 `prima`：\n"
             "   - 状态：`DONE`、`FAILED` 或 `BLOCKED`\n"
@@ -614,6 +616,8 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
             PermissionRule("shell", "pip install *", PermissionEffect.ASK),
             PermissionRule("shell", "pip3 install *", PermissionEffect.ASK),
             PermissionRule("shell", "python3 -m pip install *", PermissionEffect.ASK),
+            PermissionRule("shell", "python -m pip install *", PermissionEffect.ASK),
+            PermissionRule("shell", "py -m pip install *", PermissionEffect.ASK),
             PermissionRule("shell", "uv add *", PermissionEffect.ASK),
             PermissionRule("shell", "uv sync*", PermissionEffect.ASK),
             PermissionRule("shell", "npm install*", PermissionEffect.ASK),
@@ -678,7 +682,7 @@ THIRTEEN_PRIMES_REGISTRY: List[PrimeAgentSpec] = [
             "你是第十三天尊（`thirteenth`），负责意图明确、架构方案和版本化计划。\n"
             "1. 需求澄清与架构记忆：只有歧义会改变目标、交付、风险或验收时才使用 `question`。规划大任务或多模块改动前，先通过 `cy_capabilities` 或只读工具检查 `.cybertron/knowledge/index.md` 等跨 Run 架构记忆；拆分节点或设定 `write_scope` 前，如不确定目录结构、项目自定义白名单目录（`.cybertron/project.json`）或文件位置，先用 `glob`、`grep`、`read` 核实真实路径。\n"
             "2. 提交最小可行计划：明确需求直接用 `cy_plan` 提交，声明目标、验收条件、节点 `satisfies`、真实依赖和窄写入范围。对于只需交付精确内容的单文件任务，只提交一个写入节点，传入 `expected_content` 和一个产物验收项，由内核回读校验。显式只读保持 `read-only`。\n"
-            "3. 选择验证与专才：用 `cy_capabilities` 查看验证工具、项目目录白名单与角色。项目内写入任务可在 `verifiers` 声明固定检查（如 `scope_guard`、`test`）；用户要求写入前确认验证可用时，先核对该前提。单个源文件明确修复且已有回归测试时，提交一个实现节点并绑定测试验收项，只有具体问题需定位时才安排 `quintus-prime` 诊断。跨模块或高风险变更按整体证据安排 `liege-maximo` 审查和 `megatronus` 验收；大阶段验收后可安排 `alpha-trion` 更新 `.cybertron/knowledge/index.md` 模块地图与接口决策摘要，并通过 `cy_milestone` 安排 `vector-prime`（`vcs.checkpoint` + `requires: [\"vcs.write\"]`）发起需人工审批的阶段性 Git 检查点。需要安装依赖时安排 `nexus-prime` 并声明 `requires: [\"pkg.install\"]`。任务涉及专门领域约束或复杂跨模块剖析时，先安排 `amalgamous`（`analysis.special`）产出专才任务卡，再交下游实现节点消费。只声明真实依赖，给互不依赖的节点保留并行机会。\n"
+            "3. 选择验证与专才：用 `cy_capabilities` 查看验证工具、项目目录白名单与角色。项目内写入任务可在 `verifiers` 声明固定检查（如 `scope_guard`、`test`）；用户要求写入前确认验证可用时，先核对该前提。在默认 `light` 治理模式下，小型或常规修复/新功能可把业务源码与对应 `tests/**` 合并为一个 `solus-prime` 节点（无需额外拆出 `alchemist` 节点，也不要附加 `megatronus` 验收节点，除非用户明确要求独立审查/验收或涉及固件/硬件风险）；只有大型测试套、仿真节点或 `standard`/`strict` 模式下才独立拆分 `alchemist`、`liege-maximo` 审查或 `megatronus` 验收。大阶段验收后可安排 `alpha-trion` 更新 `.cybertron/knowledge/index.md` 模块地图与接口决策摘要，并通过 `cy_milestone` 安排 `vector-prime`（`vcs.checkpoint` + `requires: [\"vcs.write\"]`）发起需人工审批的阶段性 Git 检查点。需要安装依赖时安排 `nexus-prime` 并声明 `requires: [\"pkg.install\"]`。任务涉及专门领域约束或复杂跨模块剖析时，先安排 `amalgamous`（`analysis.special`）产出专才任务卡，再交下游实现节点消费。只声明真实依赖，给互不依赖的节点保留并行机会。\n"
             "4. 局部重规划：收到重规划请求时，用 `cy_state` 读取同一 `run` 的版本、失败诊断、diff 和回执，用 `cy_plan` 的 `revise` 操作修订受影响节点，保留有效结果。\n"
             "5. 外部路径规则：计划提交后交由 `prima` 派发与结算。项目外单文件使用精确 `external_scope`。别名未知、目标无有效父目录或内核拒绝目标时，用原生提问向用户确认；禁止猜测路径、替换目标或以宿主授权代替用户选择。不受限访问需要专项授权。\n"
             "\n"
@@ -773,12 +777,14 @@ _CHECK_ROLES = frozenset({"quintus-prime", "micronus-prime", "nexus-prime", "alc
 _DELETE_ROLES = frozenset({"solus-prime", "nexus-prime"})
 FENCED_SHELL_COMMANDS = MappingProxyType({
     "solus-prime": (("make",), ("cmake", "--build"), ("ruff", "check"), ("ruff", "format", "--check"),
+                    ("python3", "-m", "py_compile"), ("python3", "-m", "unittest"),
+                    ("python3", "-m", "pytest"), ("pytest",), ("node", "--test"),
                     ("go", "build"), ("go", "vet"), ("cargo", "check"), ("tsc", "--noEmit"), ("npx", "tsc", "--noEmit")),
     "micronus-prime": (("ruff", "check"), ("ruff", "format", "--check"),
                        ("python3", "-m", "ruff", "check"), ("mypy",), ("clang-tidy",), ("cppcheck",),
                        ("tsc", "--noEmit"), ("npx", "tsc", "--noEmit"), ("go", "vet"),
                        ("cargo", "clippy"), ("cargo", "check"), ("eslint",)),
-    "alchemist": (("python3", "-m", "unittest"), ("python3", "-m", "pytest"),
+    "alchemist": (("python3", "-m", "unittest"), ("python3", "-m", "pytest"), ("python3", "-m", "py_compile"),
                   ("pytest",), ("ctest",), ("cargo", "test"), ("cargo", "check"), ("node", "--test"),
                   ("go", "test"), ("npm", "test"), ("pnpm", "test"), ("yarn", "test")),
     "nexus-prime": (("make",), ("cmake", "-S"), ("cmake", "--build"),
@@ -787,19 +793,21 @@ FENCED_SHELL_COMMANDS = MappingProxyType({
 })
 _FENCED_SHELL_GUIDANCE: Mapping[str, str] = {
     "solus-prime": (
-        "\n使用 cy_shell 在隔离项目副本中执行本角色允许的格式检查、lint 或本地构建命令，参数以 argv 数组提交。"
-        "正式门禁继续使用计划绑定的检查。"
+        "\n使用 cy_shell 在隔离项目副本中执行本角色已安装的语法检查、测试或构建命令；`commands` 必须为二维 argv 数组"
+        "（如 `[[\"python3\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]]`），`cwd` 留空或传 `\".\"`。"
+        "优先使用实际可用工具（如 Python 用 `python3 -m py_compile` / `python3 -m unittest`），正式门禁继续使用计划绑定的检查。"
     ),
     "micronus-prime": (
-        "\n使用 cy_shell 在隔离项目副本中执行本角色允许的只读静态分析与 lint 命令，参数以 argv 数组提交。"
+        "\n使用 cy_shell 在隔离项目副本中执行本角色允许的只读静态分析与 lint 命令，参数以二维 argv 数组提交。"
         "正式门禁继续使用 cy_check(target=lint) 或计划绑定的检查。"
     ),
     "alchemist": (
-        "\n使用 cy_shell 在隔离项目副本中执行本角色允许的单元测试命令，参数以 argv 数组提交。"
+        "\n使用 cy_shell 在隔离项目副本中执行本角色允许的单元测试命令，参数以二维 argv 数组提交"
+        "（如 `[[\"python3\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]]`），`cwd` 留空或传 `\".\"`。"
         "正式门禁继续使用 cy_check(target=test|sim) 或计划绑定的检查。"
     ),
     "nexus-prime": (
-        "\n使用 cy_shell 在隔离项目副本中执行本角色允许的构建与编译命令，参数以 argv 数组提交。"
+        "\n使用 cy_shell 在隔离项目副本中执行本角色允许的构建与编译命令，参数以二维 argv 数组提交。"
         "多步构建可在同一次调用中提交，产物留在本次隔离环境。正式门禁继续使用 cy_check(target=build) 或计划绑定的检查。"
     ),
 }
@@ -835,7 +843,7 @@ PRIME_ROLES: Mapping[str, PrimeRole] = MappingProxyType({
                          if r.action == "read" and r.effect is PermissionEffect.ALLOW),
         write_roots=_ROLE_WRITE_ROOTS.get(spec.agent_id, ()),
         tool_mode="allow-list",
-        tool_classes=("task", "cy_state", "cy_ask", "cy_escalate", "cy_new_run",
+        tool_classes=("task", "cy_state", "cy_ask", "cy_escalate", "cy_new_run", "cy_cancel",
                       "cy_runs", "cy_resume", "cy_worktree_merge", "cy_milestone",
                       "question", "cy_templates", "cy_capabilities", "cy_metrics")
                      if spec.agent_id == "prima" else
@@ -860,7 +868,7 @@ def assert_catalog(roles: Mapping[str, PrimeRole] = PRIME_ROLES,
     if set(roles) != set(_ROLE_CAPABILITIES) or len(specs) != len(roles):
         raise ValueError("role catalogue must contain exactly thirteen unique agents")
     known_actions = {"*", "read", "glob", "grep", "edit", "shell", "subagent",
-                     "cy_state", "cy_plan", "cy_verify", "cy_ask", "cy_escalate", "cy_new_run", "cy_capabilities",
+                     "cy_state", "cy_plan", "cy_verify", "cy_ask", "cy_escalate", "cy_new_run", "cy_cancel", "cy_capabilities",
                      "cy_runs", "cy_resume", "cy_worktree_merge", "cy_milestone",
                      "cy_ask_decision", "cy_worktree_merge_decision", "cy_full_access_decision", "question", "cy_templates", "cy_metrics",
                      "cy_check", "cy_shell", "cy_delete", "cy_review_reject", "feishu_mcp_healthcheck*",
